@@ -1,0 +1,32 @@
+{"raw_message": "I'm sick tomorrow, please cover my period 2 class.", "expected_relative_days": 1, "expected_periods": [2], "expected_reason": "Sick"}
+{"raw_message": "Feeling unwell today, can someone take my 1st period?", "expected_relative_days": 0, "expected_periods": [1], "expected_reason": "Unwell"}
+{"raw_message": "Dentist appointment tomorrow morning, need someone for period 1 and 2.", "expected_relative_days": 1, "expected_periods": [1, 2], "expected_reason": "Appointment"}
+{"raw_message": "Family emergency tomorrow, cannot take period 3.", "expected_relative_days": 1, "expected_periods": [3], "expected_reason": "Emergency"}
+{"raw_message": "Can anyone cover my 4th period tomorrow? I have a fever.", "expected_relative_days": 1, "expected_periods": [4], "expected_reason": "Fever"}
+{"raw_message": "Attending a workshop day after tomorrow, need coverage for period 5.", "expected_relative_days": 2, "expected_periods": [5], "expected_reason": "Conference"}
+{"raw_message": "Out of town tomorrow, please arrange substitute for p1 and p3.", "expected_relative_days": 1, "expected_periods": [1, 3], "expected_reason": "Travel"}
+{"raw_message": "I have a sudden meeting today during period 6, need a sub.", "expected_relative_days": 0, "expected_periods": [6], "expected_reason": "Meeting"}
+{"raw_message": "Need cover tomorrow for period 2 to 4 due to personal travel.", "expected_relative_days": 1, "expected_periods": [2, 3, 4], "expected_reason": "Travel"}
+{"raw_message": "Doctor visit day after tomorrow, please cover period 3.", "expected_relative_days": 2, "expected_periods": [3], "expected_reason": "Appointment"}
+{"raw_message": "I'm unwell today, please arrange cover for 2nd period.", "expected_relative_days": 0, "expected_periods": [2], "expected_reason": "Unwell"}
+{"raw_message": "Down with flu tomorrow, cannot take period 1.", "expected_relative_days": 1, "expected_periods": [1], "expected_reason": "Sick"}
+{"raw_message": "Emergency hospital visit today, need someone for period 5.", "expected_relative_days": 0, "expected_periods": [5], "expected_reason": "Emergency"}
+{"raw_message": "Car breakdown, will miss 1st period today.", "expected_relative_days": 0, "expected_periods": [1], "expected_reason": "Emergency"}
+{"raw_message": "Can someone please take my period 4 class tomorrow? Sick with throat infection.", "expected_relative_days": 1, "expected_periods": [4], "expected_reason": "Sick"}
+{"raw_message": "Need coverage tomorrow for period 6. Urgent meeting with dean.", "expected_relative_days": 1, "expected_periods": [6], "expected_reason": "Meeting"}
+{"raw_message": "I will be absent tomorrow, please arrange cover for p2.", "expected_relative_days": 1, "expected_periods": [2], "expected_reason": "Personal"}
+{"raw_message": "Travelling day after tomorrow for academic conference, need cover for period 1 and 2.", "expected_relative_days": 2, "expected_periods": [1, 2], "expected_reason": "Conference"}
+{"raw_message": "Severe migraine today, please cover period 3 class.", "expected_relative_days": 0, "expected_periods": [3], "expected_reason": "Sick"}
+{"raw_message": "Dentist scheduled tomorrow afternoon, need sub for period 5.", "expected_relative_days": 1, "expected_periods": [5], "expected_reason": "Appointment"}
+{"raw_message": "Can anyone take period 2 tomorrow? Not feeling well.", "expected_relative_days": 1, "expected_periods": [2], "expected_reason": "Unwell"}
+{"raw_message": "Please arrange cover for my 3rd period tomorrow. Fever.", "expected_relative_days": 1, "expected_periods": [3], "expected_reason": "Fever"}
+{"raw_message": "Need substitute today for period 4 and 5 due to emergency.", "expected_relative_days": 0, "expected_periods": [4, 5], "expected_reason": "Emergency"}
+{"raw_message": "Out of station day after tomorrow, need coverage for period 3.", "expected_relative_days": 2, "expected_periods": [3], "expected_reason": "Travel"}
+{"raw_message": "Sick leave tomorrow, please cover p4.", "expected_relative_days": 1, "expected_periods": [4], "expected_reason": "Sick"}
+{"raw_message": "Can someone cover period 1 tomorrow? Going to medical clinic.", "expected_relative_days": 1, "expected_periods": [1], "expected_reason": "Appointment"}
+{"raw_message": "Unexpected personal work today, need cover for period 6.", "expected_relative_days": 0, "expected_periods": [6], "expected_reason": "Personal"}
+{"raw_message": "Please cover period 2 tomorrow morning, doctor appointment.", "expected_relative_days": 1, "expected_periods": [2], "expected_reason": "Appointment"}
+{"raw_message": "Day after tomorrow I have a department meeting, cover period 4 please.", "expected_relative_days": 2, "expected_periods": [4], "expected_reason": "Meeting"}
+{"raw_message": "Attending university workshop tomorrow, need sub for period 1 to 3.", "expected_relative_days": 1, "expected_periods": [1, 2, 3], "expected_reason": "Conference"}
+{"raw_message": "High fever today, need someone to take my period 2 and 3.", "expected_relative_days": 0, "expected_periods": [2, 3], "expected_reason": "Fever"}
+{"raw_message": "Emergency leave tomorrow, please cover period 5.", "expected_relative_days": 1, "expected_periods": [5], "expected_reason": "Emergency"}

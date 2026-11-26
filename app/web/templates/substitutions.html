@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block title %}SubstiqAI — Substitutions{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <div>
+    <h1 class="text-2xl font-bold tracking-tight text-slate-900">Substitutions</h1>
+  </div>
+
+  <div class="bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-left border-collapse text-sm">
+        <thead>
+          <tr class="bg-slate-50/80 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+            <th class="py-3.5 px-5">ID</th>
+            <th class="py-3.5 px-5">Date</th>
+            <th class="py-3.5 px-5">Slot</th>
+            <th class="py-3.5 px-5">Requester</th>
+            <th class="py-3.5 px-5">Substitute</th>
+            <th class="py-3.5 px-5">Status</th>
+            <th class="py-3.5 px-5">Created</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for sub in substitutions %}
+          <tr class="hover:bg-slate-50/60 transition">
+            <td class="py-3.5 px-5 font-mono text-xs text-slate-400">#{{ sub.id }}</td>
+            <td class="py-3.5 px-5 font-medium text-slate-900">{{ sub.date }}</td>
+            <td class="py-3.5 px-5">
+              <span class="font-medium text-slate-800">Period {{ sub.period }}</span>
+              <span class="block text-xs text-slate-500">{{ sub.class_name }} &bull; {{ sub.subject }}</span>
+            </td>
+            <td class="py-3.5 px-5 text-slate-700">{{ sub.original_teacher_name }}</td>
+            <td class="py-3.5 px-5 font-semibold text-slate-900">
+              {{ sub.substitute_teacher_name or "—" }}
+            </td>
+            <td class="py-3.5 px-5">
+              {% if sub.status == 'accepted' %}
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80">Accepted</span>
+              {% elif sub.status == 'awaiting_candidate' %}
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200/80">Awaiting Candidate</span>
+              {% elif sub.status == 'pending_approval' %}
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200/80">Pending Approval</span>
+              {% elif sub.status == 'declined' %}
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200/80">Declined</span>
+              {% else %}
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{{ sub.status }}</span>
+              {% endif %}
+            </td>
+            <td class="py-3.5 px-5 text-xs text-slate-400 font-mono">{{ sub.created_at }}</td>
+          </tr>
+          {% else %}
+          <tr>
+            <td colspan="7" class="text-center py-10 text-slate-400 text-sm">
+              No substitutions recorded yet.
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

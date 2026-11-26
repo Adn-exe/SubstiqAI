@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+
+{% block title %}SubstiqAI — Teachers{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+
+  <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight text-slate-900">Teachers</h1>
+    </div>
+    <div class="flex items-center gap-2 text-xs font-medium">
+      <span class="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 shadow-sm">
+        Total <strong class="ml-1 text-slate-900">{{ teachers|length }}</strong>
+      </span>
+      <span class="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700">
+        Connected <strong class="ml-1">{{ teachers|selectattr("is_registered")|list|length }}</strong>
+      </span>
+      <span class="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-700">
+        Pending <strong class="ml-1">{{ teachers|rejectattr("is_registered")|list|length }}</strong>
+      </span>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-left border-collapse text-sm">
+        <thead>
+          <tr class="bg-slate-50/80 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+            <th class="py-3.5 px-5">Faculty</th>
+            <th class="py-3.5 px-5">Dept</th>
+            <th class="py-3.5 px-5">Subjects</th>
+            <th class="py-3.5 px-5">Status</th>
+            <th class="py-3.5 px-5 text-right">Registration Link</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for t in teachers %}
+          {% set deep_link = "https://t.me/" ~ bot_username ~ "?start=" ~ t.registration_code %}
+          <tr class="hover:bg-slate-50/60 transition">
+            <td class="py-3.5 px-5">
+              <div class="font-semibold text-slate-900">{{ t.name }}</div>
+              <div class="text-xs font-mono text-slate-400">{{ t.teacher_code }}</div>
+            </td>
+            <td class="py-3.5 px-5">
+              <span class="inline-block bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-md text-xs font-medium">
+                {{ t.department }}
+              </span>
+            </td>
+            <td class="py-3.5 px-5">
+              <div class="flex flex-wrap gap-1.5 max-w-xs">
+                {% for sub in t.subjects %}
+                <span class="bg-indigo-50/80 text-indigo-700 px-2 py-0.5 rounded-md text-xs font-medium">
+                  {{ sub }}
+                </span>
+                {% endfor %}
+              </div>
+            </td>
+            <td class="py-3.5 px-5">
+              {% if t.is_registered %}
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                Connected
+              </span>
+              {% else %}
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200/80">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                Pending
+              </span>
+              {% endif %}
+            </td>
+            <td class="py-3.5 px-5 text-right">
+              <div class="inline-flex items-center gap-2">
+                <code class="text-xs text-slate-500 bg-slate-50 px-2 py-1 rounded-md border border-slate-200/80">{{ t.registration_code }}</code>
+                <button id="btn-{{ t.teacher_code }}"
+                        onclick="copyToClipboard('{{ deep_link }}', 'btn-{{ t.teacher_code }}')"
+                        class="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 transition">
+                  Copy Link
+                </button>
+                <a href="{{ deep_link }}" target="_blank" rel="noopener"
+                   class="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-medium transition">
+                  Open &nearr;
+                </a>
+              </div>
+            </td>
+          </tr>
+          {% else %}
+          <tr>
+            <td colspan="5" class="text-center py-10 text-slate-400 text-sm">
+              No teachers loaded. <a href="/upload" class="text-indigo-600 font-medium hover:underline">Upload a timetable</a>.
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</div>
+{% endblock %}

@@ -1,0 +1,73 @@
+import asyncio
+import logging
+from typing import Optional
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    CommandHandler,
+    MessageHandler,
+    filters,
+)
+
+from app.config import settings
+from app.bot.sender import set_bot_instance
+from app.bot.handlers import (
+    help_command,
+    mystatus_command,
+    start_command,
+    today_command,
+    tomorrow_command,
+)
+from app.bot.callbacks import handle_agent_free_text_request, handle_callback_query
+
+logger = logging.getLogger("substiq.bot.engine")
+
+# Global reference to running bot Application
+bot_app: Optional[Application] = None
+
+
+def create_bot_application() -> Optional[Application]:
+    if not settings.TELEGRAM_BOT_TOKEN:
+        logger.warning("TELEGRAM_BOT_TOKEN is not set. Bot will run in mock/local simulation mode.")
+        return None
+
+    app = ApplicationBuilder().token(settings.TELEGRAM_BOT_TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("today", today_command))
+    app.add_handler(CommandHandler("tomorrow", tomorrow_command))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("mystatus", mystatus_command))
+    app.add_handler(CallbackQueryHandler(handle_callback_query))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_agent_free_text_request))
+
+    return app
+
+
+async def start_bot_background() -> None:
+    """Starts the Telegram bot polling inside the running asyncio loop."""
+    global bot_app
+    bot_app = create_bot_application()
+    if not bot_app:
+        return
+
+    logger.info("Initializing and starting Telegram bot in polling mode...")
+    await bot_app.initialize()
+    set_bot_instance(bot_app.bot)
+    await bot_app.start()
+    await bot_app.updater.start_polling(drop_pending_updates=False)
+    logger.info("Telegram bot polling started successfully.")
+
+
+async def stop_bot_background() -> None:
+    """Gracefully shuts down the Telegram bot."""
+    global bot_app
+    if bot_app:
+        logger.info("Stopping Telegram bot...")
+        if bot_app.updater and bot_app.updater.running:
+            await bot_app.updater.stop()
+        if bot_app.running:
+            await bot_app.stop()
+        await bot_app.shutdown()
+        logger.info("Telegram bot shut down cleanly.")
