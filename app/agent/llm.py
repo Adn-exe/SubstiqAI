@@ -1,6 +1,6 @@
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import List, Optional
 from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -13,6 +13,64 @@ from app.agent.prompts import (
 )
 
 logger = logging.getLogger("substiq.agent.llm")
+
+MAX_RAW_MESSAGE_LEN = 500
+MAX_REASON_LEN = 120
+MAX_DRAFT_LEN = 600
+
+
+def _clean_inline_text(text: str, max_len: int) -> str:
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(text or "")).strip()
+    return cleaned[:max_len]
+
+
+def sanitize_parsed_intent(parsed: ParsedIntent, current_date: date) -> ParsedIntent:
+    """Validate and bound LLM/fallback ParsedIntent outputs."""
+    valid_periods = sorted({int(p) for p in (parsed.periods or []) if isinstance(p, int) and 1 <= p <= 6})
+    confidence = max(0.0, min(1.0, float(parsed.confidence or 0.0)))
+    reason = _clean_inline_text(parsed.reason or "Personal unavailability", MAX_REASON_LEN) or "Personal unavailability"
+    clarification_q = (
+        _clean_inline_text(parsed.clarification_question, 250)
+        if parsed.clarification_question
+        else None
+    )
+
+    target_date_str = parsed.target_date
+    needs_clarification = bool(parsed.needs_clarification)
+
+    if target_date_str:
+        try:
+            parsed_dt = date.fromisoformat(str(target_date_str).strip())
+            if parsed_dt < current_date:
+                target_date_str = None
+                needs_clarification = True
+                clarification_q = (
+                    f"That date appears to be in the past. Which upcoming date (from {current_date.isoformat()} onward) do you need covered?"
+                )
+            else:
+                target_date_str = parsed_dt.isoformat()
+        except ValueError:
+            target_date_str = None
+            needs_clarification = True
+            clarification_q = "Could you please specify which date or day you need substitution for (e.g., today, tomorrow, Friday)?"
+
+    if not target_date_str and not needs_clarification:
+        needs_clarification = True
+        clarification_q = clarification_q or "Could you please specify which date or day you need substitution for?"
+
+    if target_date_str and not valid_periods and not parsed.start_time_hint and not needs_clarification:
+        needs_clarification = True
+        clarification_q = clarification_q or f"Which period(s) would you like covered on {target_date_str}?"
+
+    return ParsedIntent(
+        target_date=target_date_str,
+        periods=valid_periods,
+        start_time_hint=_clean_inline_text(parsed.start_time_hint, 32) if parsed.start_time_hint else None,
+        reason=reason,
+        confidence=confidence,
+        needs_clarification=needs_clarification,
+        clarification_question=clarification_q,
+    )
 
 # Day mapping for deterministic fallback
 DAYS_LOWER = {
@@ -128,9 +186,10 @@ async def parse_intent_with_llm(
     current_weekday: str,
 ) -> ParsedIntent:
     """Parses natural language request into structured entities."""
+    bounded_message = _clean_inline_text(raw_message, MAX_RAW_MESSAGE_LEN)
     if not settings.GEMINI_API_KEY:
         logger.info("Using deterministic fallback parser (GEMINI_API_KEY not set).")
-        return deterministic_intent_fallback(raw_message, current_date)
+        return sanitize_parsed_intent(deterministic_intent_fallback(bounded_message, current_date), current_date)
 
     tomorrow_date = current_date + timedelta(days=1)
     system_text = INTENT_PARSER_SYSTEM_PROMPT.format(
@@ -149,14 +208,13 @@ async def parse_intent_with_llm(
         structured_llm = llm.with_structured_output(ParsedIntent)
         result = await structured_llm.ainvoke([
             SystemMessage(content=system_text),
-            HumanMessage(content=raw_message),
+            HumanMessage(content=bounded_message),
         ])
-        if isinstance(result, ParsedIntent):
-            return result
-        return ParsedIntent(**result)
+        parsed = result if isinstance(result, ParsedIntent) else ParsedIntent(**result)
+        return sanitize_parsed_intent(parsed, current_date)
     except Exception as e:
         logger.warning(f"Gemini intent parsing failed ({e}). Falling back to deterministic parser.")
-        return deterministic_intent_fallback(raw_message, current_date)
+        return sanitize_parsed_intent(deterministic_intent_fallback(bounded_message, current_date), current_date)
 
 
 async def draft_message_with_llm(
@@ -170,25 +228,31 @@ async def draft_message_with_llm(
     reason: str,
 ) -> str:
     """Drafts a polite substitution request message."""
+    safe_reason = _clean_inline_text(reason, MAX_REASON_LEN) or "Personal unavailability"
+    safe_requester = _clean_inline_text(requester_name, 100)
+    safe_class = _clean_inline_text(class_name, 64)
+    safe_subject = _clean_inline_text(subject, 64)
+
     fallback_text = (
         f"Dear Colleague,\n"
-        f"{requester_name} has requested substitution coverage for {class_name} ({subject}) "
-        f"on {date_str} during Period {period} ({start_time} - {end_time}) due to {reason}.\n"
+        f"{safe_requester} has requested substitution coverage for {safe_class} ({safe_subject}) "
+        f"on {date_str} during Period {period} ({start_time} - {end_time}) due to {safe_reason}.\n"
         f"Could you please assist by covering this class?"
     )
 
     if not settings.GEMINI_API_KEY:
         return fallback_text
 
-    system_text = DRAFT_MESSAGE_SYSTEM_PROMPT.format(
-        requester_name=requester_name,
-        date_str=date_str,
-        period=period,
-        start_time=start_time,
-        end_time=end_time,
-        class_name=class_name,
-        subject=subject,
-        reason=reason,
+    human_payload = (
+        "Please draft the substitution request message using only these fields:\n"
+        "<request_data>\n"
+        f"Requester: {safe_requester}\n"
+        f"Date: {date_str}\n"
+        f"Period: Period {period} ({start_time} - {end_time})\n"
+        f"Class: {safe_class}\n"
+        f"Subject: {safe_subject}\n"
+        f"Stated Reason: {safe_reason}\n"
+        "</request_data>"
     )
 
     try:
@@ -199,11 +263,19 @@ async def draft_message_with_llm(
             max_retries=2,
         )
         response = await llm.ainvoke([
-            SystemMessage(content=system_text),
-            HumanMessage(content="Please draft the substitution request message."),
+            SystemMessage(content=DRAFT_MESSAGE_SYSTEM_PROMPT),
+            HumanMessage(content=human_payload),
         ])
-        content = response.content.strip()
-        return content if content else fallback_text
+        raw_content = response.content
+        if isinstance(raw_content, list):
+            parts = [
+                p.get("text", "") if isinstance(p, dict) else str(p)
+                for p in raw_content
+            ]
+            content = " ".join(parts).strip()
+        else:
+            content = str(raw_content or "").strip()
+        return content[:MAX_DRAFT_LEN] if content else fallback_text
     except Exception as e:
         logger.warning(f"Gemini drafting failed ({e}). Using standard draft.")
         return fallback_text

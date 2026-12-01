@@ -1,6 +1,9 @@
+import secrets
 from typing import Optional
 from zoneinfo import ZoneInfo
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_EPHEMERAL_SESSION_SECRET = secrets.token_hex(32)
 
 
 class Settings(BaseSettings):
@@ -18,8 +21,15 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
 
-    # Admin UI
+    # Admin UI & Security
     ADMIN_PASSWORD: str = "admin123"
+    SESSION_SECRET: str = ""
+    MAX_UPLOAD_BYTES: int = 5 * 1024 * 1024  # 5 MB
+    DEMO_MODE: bool = False
+
+    @property
+    def session_secret(self) -> str:
+        return self.SESSION_SECRET or _EPHEMERAL_SESSION_SECRET
 
     # Database
     DATABASE_URL: str = "sqlite+aiosqlite:///app.db"

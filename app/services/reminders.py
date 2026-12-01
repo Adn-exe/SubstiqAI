@@ -1,8 +1,7 @@
 import logging
-from datetime import datetime, time
+from datetime import datetime
 from typing import Any, Callable, Coroutine, Optional
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.models import ReminderLog

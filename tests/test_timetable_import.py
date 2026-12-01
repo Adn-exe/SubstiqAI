@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 from sqlalchemy import select
 
-from app.db.models import MasterSlot, Teacher
+from app.db.models import Teacher
 from app.db.session import async_session, init_db
 from app.services.timetable_import import (
     format_time_str,

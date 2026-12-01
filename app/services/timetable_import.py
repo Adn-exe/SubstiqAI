@@ -3,7 +3,7 @@ import json
 import re
 import secrets
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import time
 from typing import Dict, List, Optional, Set, Tuple
 import pandas as pd
 from sqlalchemy import select
@@ -13,6 +13,13 @@ from app.db.models import MasterSlot, Teacher
 
 VALID_DAYS = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
 TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+MAX_TEACHER_ROWS = 500
+MAX_TIMETABLE_ROWS = 5000
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _has_formula_prefix(val: str) -> bool:
+    return bool(val) and val[0] in FORMULA_PREFIXES
 
 
 @dataclass
@@ -109,8 +116,12 @@ def validate_workbook(file_bytes: bytes) -> Tuple[Optional[pd.DataFrame], Option
 
     if len(df_teachers) == 0:
         errors.append(ImportErrorDetail(sheet="Teachers", row=1, message="Sheet 'Teachers' contains no data rows"))
+    elif len(df_teachers) > MAX_TEACHER_ROWS:
+        errors.append(ImportErrorDetail(sheet="Teachers", row=1, message=f"Sheet 'Teachers' exceeds max {MAX_TEACHER_ROWS} rows"))
     if len(df_timetable) == 0:
         errors.append(ImportErrorDetail(sheet="Timetable", row=1, message="Sheet 'Timetable' contains no data rows"))
+    elif len(df_timetable) > MAX_TIMETABLE_ROWS:
+        errors.append(ImportErrorDetail(sheet="Timetable", row=1, message=f"Sheet 'Timetable' exceeds max {MAX_TIMETABLE_ROWS} rows"))
 
     if errors:
         return None, None, errors
@@ -123,6 +134,10 @@ def validate_workbook(file_bytes: bytes) -> Tuple[Optional[pd.DataFrame], Option
         t_name = str(row["name"]).strip()
         t_dept = str(row["department"]).strip()
         t_subjects = str(row["subjects"]).strip()
+
+        for field_name, field_val in (("teacher_id", t_id), ("name", t_name), ("department", t_dept), ("subjects", t_subjects)):
+            if _has_formula_prefix(field_val):
+                errors.append(ImportErrorDetail(sheet="Teachers", row=excel_row_num, message=f"'{field_name}' cannot start with a formula character (=, +, -, @)"))
 
         if not t_id:
             errors.append(ImportErrorDetail(sheet="Teachers", row=excel_row_num, message="'teacher_id' cannot be blank"))
@@ -186,8 +201,12 @@ def validate_workbook(file_bytes: bytes) -> Tuple[Optional[pd.DataFrame], Option
 
         if not class_name:
             errors.append(ImportErrorDetail(sheet="Timetable", row=excel_row_num, message="'class_name' cannot be blank"))
+        elif _has_formula_prefix(class_name):
+            errors.append(ImportErrorDetail(sheet="Timetable", row=excel_row_num, message="'class_name' cannot start with a formula character (=, +, -, @)"))
         if not subject:
             errors.append(ImportErrorDetail(sheet="Timetable", row=excel_row_num, message="'subject' cannot be blank"))
+        elif _has_formula_prefix(subject):
+            errors.append(ImportErrorDetail(sheet="Timetable", row=excel_row_num, message="'subject' cannot start with a formula character (=, +, -, @)"))
 
         # Check for teacher overlap if valid
         if t_id and day in VALID_DAYS and period_val and start_t and end_t and end_t > start_t:
@@ -240,13 +259,7 @@ async def import_timetable_excel(session: AsyncSession, file_bytes: bytes) -> Im
     existing_result = await session.execute(select(Teacher))
     existing_teachers = {t.teacher_code: t for t in existing_result.scalars().all()}
 
-    # Step 2: Delete existing master_slots (re-upload replaces master timetable)
-    # Instances and substitutions remain intact (instances reference master_slot_id, but we replace master_slots)
-    # Notice: To keep historical schedule_instances linked or allow re-upload, we can clear existing master_slots
-    # that don't have instances or delete old master_slots cleanly.
-    await session.execute(MasterSlot.__table__.delete())
-
-    # Step 3: Upsert teachers
+    # Step 2: Upsert teachers (retaining registration codes and telegram links)
     code_to_teacher_obj: Dict[str, Teacher] = {}
     for _, row in df_teachers.iterrows():
         t_id = str(row["teacher_id"]).strip()
@@ -274,7 +287,16 @@ async def import_timetable_excel(session: AsyncSession, file_bytes: bytes) -> Im
 
     await session.flush()
 
-    # Step 4: Insert new master slots
+    # Step 3: Upsert master slots while preserving historical ScheduleInstances/Substitutions
+    from app.db.models import ScheduleInstance
+
+    existing_slots_res = await session.execute(select(MasterSlot))
+    existing_slots_map: Dict[Tuple[int, str, int], MasterSlot] = {
+        (s.teacher_id, s.day_of_week, s.period): s
+        for s in existing_slots_res.scalars().all()
+    }
+    seen_slot_keys: Set[Tuple[int, str, int]] = set()
+
     slots_count = 0
     for _, row in df_timetable.iterrows():
         t_id = str(row["teacher_id"]).strip()
@@ -286,17 +308,34 @@ async def import_timetable_excel(session: AsyncSession, file_bytes: bytes) -> Im
         subject = str(row["subject"]).strip()
 
         teacher = code_to_teacher_obj[t_id]
-        slot = MasterSlot(
-            teacher_id=teacher.id,
-            day_of_week=day,
-            period=period,
-            start_time=format_time_str(start_t),
-            end_time=format_time_str(end_t),
-            class_name=class_name,
-            subject=subject,
-        )
-        session.add(slot)
+        key = (teacher.id, day, period)
+        seen_slot_keys.add(key)
+
+        if key in existing_slots_map:
+            slot = existing_slots_map[key]
+            slot.start_time = format_time_str(start_t)
+            slot.end_time = format_time_str(end_t)
+            slot.class_name = class_name
+            slot.subject = subject
+        else:
+            slot = MasterSlot(
+                teacher_id=teacher.id,
+                day_of_week=day,
+                period=period,
+                start_time=format_time_str(start_t),
+                end_time=format_time_str(end_t),
+                class_name=class_name,
+                subject=subject,
+            )
+            session.add(slot)
         slots_count += 1
+
+    # Remove obsolete slots ONLY if they have no historical schedule instances
+    inst_slot_ids_res = await session.execute(select(ScheduleInstance.master_slot_id).distinct())
+    referenced_slot_ids = set(inst_slot_ids_res.scalars().all())
+    for key, old_slot in existing_slots_map.items():
+        if key not in seen_slot_keys and old_slot.id not in referenced_slot_ids:
+            await session.delete(old_slot)
 
     await session.commit()
 

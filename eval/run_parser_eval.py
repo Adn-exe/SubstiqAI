@@ -1,8 +1,11 @@
 import asyncio
 import json
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.agent.llm import parse_intent_with_llm
 

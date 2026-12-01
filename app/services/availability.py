@@ -1,10 +1,9 @@
 from datetime import date
 from typing import List, Set
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from app.db.models import MasterSlot, ScheduleInstance, Substitution, Teacher
+from app.db.models import Teacher
 from app.services.schedule import get_or_create_instances_for_date
 
 

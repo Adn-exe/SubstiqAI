@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import List, Optional
 from sqlalchemy import (
     BigInteger,
@@ -88,7 +88,7 @@ class Substitution(Base):
         nullable=False,
         index=True,
     )  # pending_approval / awaiting_candidate / accepted / declined / cancelled / completed / expired
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     instance: Mapped["ScheduleInstance"] = relationship("ScheduleInstance", back_populates="substitutions")
@@ -104,8 +104,8 @@ class SubRequest(Base):
     raw_message: Mapped[str] = mapped_column(Text, nullable=False)
     parsed_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     thread_id: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
-    state: Mapped[str] = mapped_column(String(32), default="active", nullable=False)  # active / completed / failed / cancelled
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    state: Mapped[str] = mapped_column(String(32), default="active", nullable=False)  # active / awaiting_clarification / completed / failed / cancelled / superseded
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     requester: Mapped["Teacher"] = relationship("Teacher", back_populates="requests")
 
@@ -116,7 +116,7 @@ class ReminderLog(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     schedule_instance_id: Mapped[int] = mapped_column(Integer, ForeignKey("schedule_instances.id", ondelete="CASCADE"), index=True, nullable=False)
     teacher_id: Mapped[int] = mapped_column(Integer, ForeignKey("teachers.id"), index=True, nullable=False)
-    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     instance: Mapped["ScheduleInstance"] = relationship("ScheduleInstance", back_populates="reminder_logs")
     teacher: Mapped["Teacher"] = relationship("Teacher")

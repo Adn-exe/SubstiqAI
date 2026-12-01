@@ -1,5 +1,4 @@
 import asyncio
-import os
 import sys
 from pathlib import Path
 import pandas as pd
@@ -26,18 +25,6 @@ def generate_sample_workbook() -> bytes:
         {"teacher_id": "T07", "name": "Dr. Amit Verma", "department": "ECE", "subjects": "Signals & Systems;Python;Microprocessors"},
         {"teacher_id": "T08", "name": "Prof. Sunita Nair", "department": "ECE", "subjects": "Maths;VLSI;Digital Electronics"},
     ]
-
-    # Standard period timings (Mon - Fri)
-    periods_meta = {
-        1: ("09:00", "09:55"),
-        2: ("10:00", "10:55"),
-        3: ("11:15", "12:10"),
-        4: ("12:15", "13:10"),
-        5: ("14:00", "14:55"),
-        6: ("15:00", "15:55"),
-    }
-
-    days = ["Mon", "Tue", "Wed", "Thu", "Fri"]
 
     # Timetable slots designed so each teacher has 2-4 slots per day
     # and at any period there are multiple free teachers across departments

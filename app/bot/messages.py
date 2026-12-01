@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from app.db.models import Teacher
 
 
@@ -12,7 +12,6 @@ def format_welcome_message(teacher: Teacher) -> str:
         f"Useful commands:\n"
         f"• /today — View your schedule today\n"
         f"• /tomorrow — View your schedule tomorrow\n"
-        f"• /sub — Step-by-step guided substitute request\n"
         f"• /mystatus — View pending substitution requests\n"
         f"• Or just message me in plain English! (e.g., _\"I'm sick tomorrow, can someone cover my period 2?\"_)"
     )
@@ -45,7 +44,6 @@ def format_help_message() -> str:
         "• /start — Connect your Telegram account with your faculty registration code\n"
         "• /today — View your timetable for today (including covered classes)\n"
         "• /tomorrow — View your timetable for tomorrow\n"
-        "• /sub — Guided substitution request prompt\n"
         "• /mystatus — Check the status of your active requests\n"
         "• /help — Show this help message\n\n"
         "💬 *Smart Substitution Coordination:*\n"

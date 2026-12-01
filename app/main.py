@@ -1,7 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from app.agent.graph import shutdown_graph
 from app.bot.engine import start_bot_background, stop_bot_background

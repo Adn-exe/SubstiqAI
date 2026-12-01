@@ -10,7 +10,7 @@ from app.agent.state import SubState
 from app.db.models import ScheduleInstance, Substitution, Teacher
 from app.db.session import async_session, init_db
 from app.services.ranking import rank_candidates_for_substitution
-from app.services.schedule import get_effective_teacher_for_instance, get_or_create_instances_for_date
+from app.services.schedule import get_effective_teacher_for_instance
 from app.services.timetable_import import import_timetable_excel
 from seed.make_seed import generate_sample_workbook
 

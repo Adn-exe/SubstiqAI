@@ -1,7 +1,7 @@
 from __future__ import annotations
-from datetime import date, datetime, time
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 

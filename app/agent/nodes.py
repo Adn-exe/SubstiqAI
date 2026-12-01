@@ -1,14 +1,15 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import logging
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.agent.llm import draft_message_with_llm, parse_intent_with_llm
 from app.agent.state import SubState
 from app.bot.sender import send_telegram_message
-from app.db.models import MasterSlot, ScheduleInstance, SubRequest, Substitution, Teacher
+from app.db.models import ScheduleInstance, Substitution, Teacher
 from app.db.session import async_session
 from app.services.availability import find_available_candidates_for_slot
 from app.services.ranking import rank_candidates_for_substitution
@@ -54,7 +55,10 @@ async def resolve_instances_node(state: SubState, config: RunnableConfig) -> Dic
     if not date_str:
         return {"status": "failed", "error_message": "Missing target date"}
 
-    target_date = date.fromisoformat(date_str)
+    try:
+        target_date = date.fromisoformat(date_str)
+    except ValueError:
+        return {"status": "failed", "error_message": "Invalid target date format"}
     requester_id = state["requester_id"]
 
     async with async_session() as session:
@@ -287,12 +291,39 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
 
     async with async_session() as session:
         sub = (await session.execute(select(Substitution).where(Substitution.id == sub_id))).scalar_one()
-        inst = (await session.execute(select(ScheduleInstance).where(ScheduleInstance.id == target_slot["instance_id"]))).scalar_one()
+        inst = (
+            await session.execute(
+                select(ScheduleInstance)
+                .options(selectinload(ScheduleInstance.master_slot))
+                .where(ScheduleInstance.id == target_slot["instance_id"])
+            )
+        ).scalar_one()
 
         if decision == "accept":
-            # Section 10 Edge Case: re-verify candidate didn't become busy
+            # Section 10 Edge Case: re-verify candidate didn't become busy before confirming
+            still_available = await find_available_candidates_for_slot(
+                session=session,
+                target_date=inst.date,
+                period=inst.master_slot.period,
+                requester_id=state["requester_id"],
+            )
+            still_free_ids = {t.id for t in still_available}
+            if inst.status == "substituted" or candidate["teacher_id"] not in still_free_ids:
+                sub.status = "declined"
+                sub.decided_at = datetime.now(timezone.utc)
+                await session.commit()
+                if candidate.get("chat_id"):
+                    await send_telegram_message(
+                        candidate["chat_id"],
+                        "⚠️ This slot is no longer available or conflicts with another confirmed period on your schedule.",
+                    )
+                return {
+                    "current_candidate_index": curr_idx + 1,
+                    "status": "candidate_declined",
+                }
+
             sub.status = "accepted"
-            sub.decided_at = datetime.utcnow()
+            sub.decided_at = datetime.now(timezone.utc)
             inst.status = "substituted"
             await session.commit()
 
@@ -312,7 +343,7 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
         else:
             # Candidate declined or timed out
             sub.status = "declined"
-            sub.decided_at = datetime.utcnow()
+            sub.decided_at = datetime.now(timezone.utc)
             await session.commit()
 
             new_idx = curr_idx + 1

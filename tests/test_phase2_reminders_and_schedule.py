@@ -1,15 +1,14 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 import pytest
 from sqlalchemy import select
 
 from app.config import settings
-from app.db.models import MasterSlot, ReminderLog, ScheduleInstance, Substitution, Teacher
+from app.db.models import ReminderLog, ScheduleInstance, Substitution, Teacher
 from app.db.session import async_session, init_db
-from app.services.reminders import check_and_send_reminders, format_reminder_message
+from app.services.reminders import check_and_send_reminders
 from app.services.schedule import (
     get_effective_teacher_for_instance,
     get_or_create_instances_for_date,
-    get_teacher_schedule_for_date,
 )
 from seed.make_seed import generate_sample_workbook
 from app.services.timetable_import import import_timetable_excel
@@ -18,6 +17,11 @@ from app.services.timetable_import import import_timetable_excel
 @pytest.fixture(autouse=True)
 async def setup_db_and_seed():
     await init_db()
+    async with async_session() as session:
+        await session.execute(ReminderLog.__table__.delete())
+        await session.execute(Substitution.__table__.delete())
+        await session.execute(ScheduleInstance.__table__.delete())
+        await session.commit()
     sample_bytes = generate_sample_workbook()
     async with async_session() as session:
         await import_timetable_excel(session, sample_bytes)

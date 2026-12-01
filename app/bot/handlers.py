@@ -5,7 +5,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 from sqlalchemy import select
 
-from app.db.models import SubRequest, Substitution, Teacher
+from app.db.models import Substitution, Teacher
 from app.db.session import async_session
 from app.services.schedule import get_current_time, get_teacher_schedule_for_date
 from app.bot.messages import (
@@ -15,15 +15,6 @@ from app.bot.messages import (
 )
 
 logger = logging.getLogger("substiq.bot")
-
-
-async def get_teacher_by_chat_id(chat_id: int) -> tuple[AsyncSession, Teacher | None]:
-    session = async_session()
-    res = await session.execute(
-        select(Teacher).where(Teacher.telegram_chat_id == chat_id)
-    )
-    teacher = res.scalars().first()
-    return session, teacher
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
