@@ -51,6 +51,23 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 async def init_db() -> None:
     # Ensure models are imported so metadata knows about tables
     import app.db.models  # noqa: F401
+    from sqlalchemy import text
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Lightweight additive migrations for existing SQLite databases
+        migrations = [
+            ("teachers", "role", "ALTER TABLE teachers ADD COLUMN role VARCHAR(64) NOT NULL DEFAULT 'Faculty'"),
+            ("teachers", "can_substitute", "ALTER TABLE teachers ADD COLUMN can_substitute BOOLEAN NOT NULL DEFAULT 1"),
+            ("master_slots", "subject_code", "ALTER TABLE master_slots ADD COLUMN subject_code VARCHAR(32)"),
+            ("master_slots", "room", "ALTER TABLE master_slots ADD COLUMN room VARCHAR(32)"),
+            ("master_slots", "slot_type", "ALTER TABLE master_slots ADD COLUMN slot_type VARCHAR(32) NOT NULL DEFAULT 'Theory'"),
+            ("master_slots", "is_substitutable", "ALTER TABLE master_slots ADD COLUMN is_substitutable BOOLEAN NOT NULL DEFAULT 1"),
+            ("reminder_log", "acknowledged", "ALTER TABLE reminder_log ADD COLUMN acknowledged BOOLEAN NOT NULL DEFAULT 0"),
+            ("reminder_log", "follow_up_count", "ALTER TABLE reminder_log ADD COLUMN follow_up_count INTEGER NOT NULL DEFAULT 0"),
+        ]
+        for table, col, ddl in migrations:
+            cols_res = await conn.execute(text(f"PRAGMA table_info({table})"))
+            existing_cols = {row[1] for row in cols_res.fetchall()}
+            if col not in existing_cols:
+                await conn.execute(text(ddl))

@@ -1,8 +1,16 @@
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
 class ParsedIntent(BaseModel):
+    intent_type: Literal["substitution_request", "greeting", "schedule_query", "status_query", "help_or_chat"] = Field(
+        default="substitution_request",
+        description="High-level intent of the teacher's message.",
+    )
+    reply_message: Optional[str] = Field(
+        None,
+        description="Friendly, concise reply when intent_type is greeting or help_or_chat.",
+    )
     target_date: Optional[str] = Field(
         None,
         description="Resolved calendar date in YYYY-MM-DD format based on relative terms (e.g. today, tomorrow, Friday).",
@@ -41,12 +49,19 @@ Today's Date: {current_date} ({current_weekday})
 Tomorrow's Date: {tomorrow_date}
 
 Instructions:
-1. Resolve relative dates like 'today', 'tomorrow', 'day after tomorrow', 'this Friday', 'next Monday' to an exact YYYY-MM-DD string.
-2. Extract period numbers (e.g. 'period 1', '1st period', 'p2', 'period 2 and 3') or time strings (e.g. '10am', '14:00').
-3. If period is omitted (e.g. "I'm sick tomorrow"), set periods to [] and needs_clarification=True with question "Which period(s) would you like covered tomorrow?".
-4. If date is omitted or ambiguous, set needs_clarification=True.
-5. Extract the reason concisely (e.g. "sick", "dentist appointment", "conference").
-6. Always return structured JSON adhering to the ParsedIntent schema.
+1. First classify `intent_type`:
+   - `greeting`: greetings, thanks, or casual openers like "hi", "hello", "good morning", "thanks", "ok". Set `needs_clarification=False` and provide a warm, concise `reply_message` explaining you can show their schedule or arrange a substitute.
+   - `schedule_query`: asking about their own classes/timetable (e.g. "what are my classes today?", "do I have class tomorrow?") WITHOUT asking for a substitute. Resolve `target_date` and set `needs_clarification=False`.
+   - `status_query`: asking about pending/recent substitution requests (e.g. "any update on my request?", "check my status").
+   - `help_or_chat`: general questions about what you can do or how the bot works. Set `needs_clarification=False` and a helpful `reply_message`.
+   - `substitution_request`: requesting leave, absence, or class coverage/substitution.
+2. For `substitution_request`:
+   - Resolve relative dates like 'today', 'tomorrow', 'day after tomorrow', 'this Friday', 'next Monday' to an exact YYYY-MM-DD string.
+   - Extract period numbers (e.g. 'period 1', '1st period', 'p2', 'period 2 and 3') or time strings (e.g. '10am', '14:00').
+   - If period is omitted (e.g. "I'm sick tomorrow"), set periods to [] and needs_clarification=True with question "Which period(s) would you like covered tomorrow?".
+   - If date is omitted or ambiguous, set needs_clarification=True.
+   - Extract the reason concisely (e.g. "sick", "dentist appointment", "conference").
+3. Always return structured JSON adhering to the ParsedIntent schema.
 """
 
 

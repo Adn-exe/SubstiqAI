@@ -1,19 +1,24 @@
 import json
 import logging
+import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ParseMode
+from telegram.constants import ChatAction, ParseMode
 from telegram.ext import ContextTypes
 from langgraph.types import Command
 from sqlalchemy import select
 
 from app.agent.graph import get_graph
+from app.agent.llm import deterministic_intent_fallback, parse_intent_with_llm
 from app.agent.state import SubState
-from app.db.models import SubRequest, Teacher
+from app.bot.handlers import free_command, mystatus_command, nextclass_command
+from app.bot.messages import format_commands_overview, format_schedule_message, format_welcome_message
+from app.db.models import ReminderLog, ScheduleInstance, SubRequest, Teacher
 from app.db.session import async_session
 from app.bot.sender import escape_markdown, send_telegram_message
+from app.services.schedule import get_current_time, get_teacher_schedule_for_date
 
 logger = logging.getLogger("substiq.bot.callbacks")
 
@@ -22,6 +27,7 @@ def create_approval_keyboard(thread_id: str) -> InlineKeyboardMarkup:
     keyboard = [
         [
             InlineKeyboardButton("✅ Approve & Send", callback_data=f"appr:{thread_id}:approve"),
+            InlineKeyboardButton("✏️ Edit Message", callback_data=f"appr:{thread_id}:edit"),
         ],
         [
             InlineKeyboardButton("🔄 Pick Another", callback_data=f"appr:{thread_id}:switch"),
@@ -58,19 +64,19 @@ def _build_approval_card(
 
     card_text = (
         f"{title}\n\n"
-        f"🎯 *Class:* Period {slot['period']} ({slot['start_time']} - {slot['end_time']}) • "
-        f"{escape_markdown(slot['class_name'])} ({escape_markdown(slot['subject'])})\n"
+        f"🎯 *Period {slot['period']}*  `{slot['start_time']} – {slot['end_time']}`\n"
+        f"   {escape_markdown(slot['subject'])} • {escape_markdown(slot['class_name'])}\n\n"
         f"👤 *Candidate:* *{escape_markdown(candidate['name'])}* ({escape_markdown(candidate['department'])})\n"
-        f"📊 *Ranking:* {escape_markdown(candidate['explanation'])}\n"
+        f"📊 *Match:* {escape_markdown(candidate['explanation'])}\n"
     )
     if alternates:
-        card_text += f"👥 *Alternates:* {', '.join(alternates)}\n"
+        card_text += f"👥 *Next in Queue:* {', '.join(alternates)}\n"
 
     draft_safe = escape_markdown(curr_state.get("draft_message", ""))
     card_text += (
-        f"\n✉️ *Drafted Request:*\n"
+        f"\n✉️ *Drafted Request*\n"
         f"_{draft_safe}_\n\n"
-        f"Please approve or select another candidate:"
+        f"Choose an action below:"
     )
     return card_text, create_approval_keyboard(thread_id)
 
@@ -92,11 +98,128 @@ async def handle_agent_free_text_request(update: Update, context: ContextTypes.D
         teacher = t_res.scalars().first()
 
         if not teacher:
+            # Support pasting a t.me/...?start=CODE link or typing the registration code directly
+            code_match = re.search(r"(?:[?&]start=|/start\s+)([A-Za-z0-9]{6,16})", raw_text)
+            if not code_match and re.fullmatch(r"[A-Za-z0-9]{6,16}", raw_text):
+                code_match = re.fullmatch(r"([A-Za-z0-9]{6,16})", raw_text)
+
+            if code_match:
+                reg_code = code_match.group(1).upper()
+                reg_teacher = (
+                    await session.execute(select(Teacher).where(Teacher.registration_code == reg_code))
+                ).scalars().first()
+                if not reg_teacher:
+                    await update.message.reply_text(
+                        "❌ *Invalid registration code.*\nPlease check the code on the admin dashboard and try again.",
+                        parse_mode=ParseMode.MARKDOWN,
+                    )
+                    return
+                if reg_teacher.telegram_chat_id and reg_teacher.telegram_chat_id != chat_id:
+                    await update.message.reply_text(
+                        "⚠️ *Registration Conflict:* This code is already linked to another Telegram account.",
+                        parse_mode=ParseMode.MARKDOWN,
+                    )
+                    return
+                reg_teacher.telegram_chat_id = chat_id
+                reg_teacher.registered_at = datetime.now(timezone.utc)
+                await session.commit()
+                await update.message.reply_text(
+                    format_welcome_message(reg_teacher),
+                    parse_mode=ParseMode.MARKDOWN,
+                )
+                return
+
             await update.message.reply_text(
-                "⚠️ You are not registered yet. Please connect your account using the registration link.",
+                "⚠️ You are not registered yet. Please click your registration link, or paste your link / 8-character code directly here.",
             )
             return
 
+        # Check if teacher is replying with a custom edited proposal message
+        edit_cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
+        edit_req = (
+            await session.execute(
+                select(SubRequest)
+                .where(
+                    SubRequest.requester_teacher_id == teacher.id,
+                    SubRequest.state == "awaiting_edit",
+                    SubRequest.created_at >= edit_cutoff,
+                )
+                .order_by(SubRequest.created_at.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+        if edit_req:
+            edited_text = update.message.text.strip()[:600]
+            edit_req.state = "active"
+            await session.commit()
+            edit_thread_id = edit_req.thread_id
+        else:
+            edit_thread_id = None
+
+    if edit_thread_id:
+        graph = await get_graph()
+        config = {"configurable": {"thread_id": edit_thread_id}}
+        await graph.ainvoke(
+            Command(resume={"action": "edit", "edited_text": edited_text}),
+            config=config,
+        )
+        new_snap = await graph.aget_state(config)
+        card = _build_approval_card(new_snap.values, edit_thread_id, title="✏️ *Updated Proposal — Ready to Send*")
+        if card:
+            card_text, reply_markup = card
+            await send_telegram_message(chat_id=chat_id, text=card_text, reply_markup=reply_markup)
+        return
+
+    try:
+        await update.effective_chat.send_action(ChatAction.TYPING)
+    except Exception:
+        pass
+
+    now = get_current_time()
+    raw_lower = raw_text.lower()
+    if "next class" in raw_lower or "upcoming class" in raw_lower:
+        await nextclass_command(update, context)
+        return
+    if "free period" in raw_lower or "am i free" in raw_lower:
+        await free_command(update, context)
+        return
+
+    # Instant zero-latency check for greetings, help, status, or schedule queries
+    fast_intent = deterministic_intent_fallback(raw_text, now.date())
+    if fast_intent.intent_type != "substitution_request":
+        quick_intent = fast_intent
+    else:
+        quick_intent = await parse_intent_with_llm(
+            raw_message=raw_text,
+            current_date=now.date(),
+            current_weekday=now.strftime("%A"),
+        )
+
+    if quick_intent.intent_type in ("greeting", "help_or_chat"):
+        await send_telegram_message(
+            chat_id=chat_id,
+            text=(
+                f"👋 Hi *{escape_markdown(teacher.name)}*! How can I help you today?\n\n"
+                f"{format_commands_overview()}"
+            ),
+        )
+        return
+
+    if quick_intent.intent_type == "schedule_query":
+        q_date = date.fromisoformat(quick_intent.target_date) if quick_intent.target_date else now.date()
+        async with async_session() as session:
+            items = await get_teacher_schedule_for_date(session, teacher.id, q_date)
+        await send_telegram_message(
+            chat_id=chat_id,
+            text=format_schedule_message(teacher.name, q_date, items),
+        )
+        return
+
+    if quick_intent.intent_type == "status_query":
+        await mystatus_command(update, context)
+        return
+
+    async with async_session() as session:
         # Check for recent pending clarification to preserve multi-turn context
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
         prev_res = await session.execute(
@@ -126,8 +249,9 @@ async def handle_agent_free_text_request(update: Update, context: ContextTypes.D
         await session.commit()
         sub_req_id = sub_req.id
 
-    await update.message.reply_text(
-        "⏳ *Analyzing your request...*\nChecking timetable, eligibility, and fairness records...",
+    status_msg = await update.message.reply_text(
+        "⏳ *SubstiqAI Coordinator*\n"
+        "_Parsing request, checking timetable & ranking free faculty..._",
         parse_mode=ParseMode.MARKDOWN,
     )
 
@@ -139,6 +263,8 @@ async def handle_agent_free_text_request(update: Update, context: ContextTypes.D
         "current_candidate_index": 0,
         "status": "started",
     }
+    if not prev_req:
+        initial_state["parsed"] = quick_intent.model_dump()
 
     config = {"configurable": {"thread_id": thread_id}}
     graph = await get_graph()
@@ -162,11 +288,20 @@ async def handle_agent_free_text_request(update: Update, context: ContextTypes.D
             card = _build_approval_card(curr_state, thread_id)
             if card:
                 card_text, reply_markup = card
-                await send_telegram_message(
-                    chat_id=chat_id,
-                    text=card_text,
-                    reply_markup=reply_markup,
-                )
+                try:
+                    await status_msg.edit_text(
+                        text=card_text,
+                        parse_mode=ParseMode.MARKDOWN,
+                        reply_markup=reply_markup,
+                    )
+                except Exception:
+                    await status_msg.edit_text(text=card_text, reply_markup=reply_markup)
+        else:
+            # Dedicated node (clarification, no classes, or escalation) already replied; remove loader
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
 
     except Exception as e:
         logger.error(f"Error executing agent workflow: {e}", exc_info=True)
@@ -175,9 +310,14 @@ async def handle_agent_free_text_request(update: Update, context: ContextTypes.D
             if db_req:
                 db_req.state = "failed"
                 await session.commit()
-        await update.message.reply_text(
-            "❌ Something went wrong while processing your request. Please try again or check /help."
-        )
+        try:
+            await status_msg.edit_text(
+                "❌ Something went wrong while processing your request. Please try again or check /help."
+            )
+        except Exception:
+            await update.message.reply_text(
+                "❌ Something went wrong while processing your request. Please try again or check /help."
+            )
 
 
 async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -192,11 +332,47 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     kind, thread_id, action = data_parts[0], data_parts[1], data_parts[2]
-    if kind not in {"appr", "cand"}:
+    if kind not in {"appr", "cand", "rem"}:
         await query.answer()
         return
 
     tapper_chat_id = update.effective_chat.id if update.effective_chat else None
+
+    if kind == "rem" and action == "ack":
+        try:
+            log_id = int(thread_id)
+        except ValueError:
+            await query.answer()
+            return
+        async with async_session() as session:
+            from sqlalchemy.orm import selectinload
+            log_entry = (
+                await session.execute(
+                    select(ReminderLog)
+                    .options(
+                        selectinload(ReminderLog.teacher),
+                        selectinload(ReminderLog.instance).selectinload(ScheduleInstance.master_slot),
+                    )
+                    .where(ReminderLog.id == log_id)
+                )
+            ).scalar_one_or_none()
+            if not log_entry or not log_entry.teacher:
+                await query.answer("⚠️ Reminder not found.", show_alert=True)
+                return
+            if tapper_chat_id != log_entry.teacher.telegram_chat_id:
+                await query.answer("⛔ You are not authorized to confirm this reminder.", show_alert=True)
+                return
+            log_entry.acknowledged = True
+            await session.commit()
+            slot = log_entry.instance.master_slot if log_entry.instance else None
+            slot_desc = f"Period {slot.period} ({slot.class_name} — {slot.subject})" if slot else "your class"
+        await query.answer("Confirmed!")
+        await query.edit_message_text(
+            f"👍 *Confirmed!* Have a great class ({escape_markdown(slot_desc)}).",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return
+
     config = {"configurable": {"thread_id": thread_id}}
     graph = await get_graph()
     state_snap = await graph.aget_state(config)
@@ -253,6 +429,37 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                     reply_markup=create_candidate_keyboard(thread_id),
                 )
 
+        elif action == "edit":
+            async with async_session() as session:
+                db_req = (await session.execute(select(SubRequest).where(SubRequest.thread_id == thread_id))).scalar_one_or_none()
+                if db_req:
+                    db_req.state = "awaiting_edit"
+                    await session.commit()
+            keep_markup = InlineKeyboardMarkup([
+                [InlineKeyboardButton("↩️ Keep Original", callback_data=f"appr:{thread_id}:keep")],
+            ])
+            await query.edit_message_text(
+                "✏️ *Edit Request Message*\n\n"
+                "Type your custom message in the chat box below (up to 600 characters) and send it.\n"
+                "I will update the proposal card before sending.",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=keep_markup,
+            )
+
+        elif action == "keep":
+            async with async_session() as session:
+                db_req = (await session.execute(select(SubRequest).where(SubRequest.thread_id == thread_id))).scalar_one_or_none()
+                if db_req:
+                    db_req.state = "active"
+                    await session.commit()
+            card = _build_approval_card(curr_state, thread_id)
+            if card:
+                card_text, reply_markup = card
+                try:
+                    await query.edit_message_text(card_text, parse_mode=ParseMode.MARKDOWN, reply_markup=reply_markup)
+                except Exception:
+                    await query.edit_message_text(card_text, reply_markup=reply_markup)
+
         elif action == "switch":
             await query.edit_message_text("🔄 Switching to next candidate...")
             await graph.ainvoke(Command(resume={"action": "switch"}), config=config)
@@ -268,11 +475,29 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                     reply_markup=reply_markup,
                 )
             else:
-                await query.message.reply_text("⚠️ No more candidate teachers available for this slot.")
+                async with async_session() as session:
+                    db_req = (await session.execute(select(SubRequest).where(SubRequest.thread_id == thread_id))).scalar_one_or_none()
+                    if db_req:
+                        db_req.state = "escalated"
+                        await session.commit()
+                slot = new_state["affected_instances"][0] if new_state.get("affected_instances") else {}
+                await send_telegram_message(
+                    chat_id=new_state.get("requester_chat_id", tapper_chat_id),
+                    text=(
+                        f"⚠️ *No Other Eligible Faculty Available*\n\n"
+                        f"All remaining free registered faculty have been reviewed for *Period {slot.get('period', '')}* "
+                        f"({escape_markdown(slot.get('class_name', ''))}). Please contact the department coordinator directly."
+                    ),
+                )
 
         elif action == "cancel":
-            await query.edit_message_text("❌ Substitution request cancelled.")
+            await query.edit_message_text("❌ Substitution request cancelled. No outreach was sent.")
             await graph.ainvoke(Command(resume={"action": "cancel"}), config=config)
+            async with async_session() as session:
+                db_req = (await session.execute(select(SubRequest).where(SubRequest.thread_id == thread_id))).scalar_one_or_none()
+                if db_req:
+                    db_req.state = "cancelled"
+                    await session.commit()
 
     elif kind == "cand":
         if action == "accept":

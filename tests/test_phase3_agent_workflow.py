@@ -44,28 +44,28 @@ async def test_deterministic_intent_parsing():
 async def test_candidate_ranking_formula():
     target_date = date(2026, 11, 23)  # Monday
     async with async_session() as session:
-        t01 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T01"))).scalar_one()  # CSE, Maths;DSA;Python
-        t03 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T03"))).scalar_one()  # CSE, Maths;Algorithms
-        t05 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T05"))).scalar_one()  # ECE, Maths;Signals
-        t06 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T06"))).scalar_one()  # ECE, Digital Electronics;VLSI
+        t01 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T01"))).scalar_one()  # AIML
+        t05 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T05"))).scalar_one()  # AIML, Computer Vision
+        t03 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T03"))).scalar_one()  # AIML, Theory of Computation
+        t09 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T09"))).scalar_one()  # PE, Physical Education
 
-        candidates = [t03, t05, t06]
+        candidates = [t03, t05, t09]
         ranked = await rank_candidates_for_substitution(
             session=session,
             candidates=candidates,
             requester=t01,
-            target_subject="Maths",
+            target_subject="Computer Vision",
             target_date=target_date,
         )
 
-        # T03: +3 (Maths) +1 (CSE dept) = 4
-        # T05: +3 (Maths) +0 (ECE dept) = 3
-        # T06: +0 (No Maths) +0 (ECE dept) = 0
-        assert ranked[0].teacher.id == t03.id
+        # T05: +3 (Computer Vision) +1 (AIML dept) = 4
+        # T03: +0 (No Computer Vision) +1 (AIML dept) = 1
+        # T09: +0 (No Computer Vision) +0 (PE dept) = 0
+        assert ranked[0].teacher.id == t05.id
         assert ranked[0].score == 4
-        assert ranked[1].teacher.id == t05.id
-        assert ranked[1].score == 3
-        assert ranked[2].teacher.id == t06.id
+        assert ranked[1].teacher.id == t03.id
+        assert ranked[1].score == 1
+        assert ranked[2].teacher.id == t09.id
         assert ranked[2].score == 0
 
 
@@ -81,10 +81,10 @@ async def test_end_to_end_agent_interruption_and_finalization():
     config = {"configurable": {"thread_id": thread_id}}
 
     async with async_session() as session:
-        t01 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T01"))).scalar_one()
-        requester_id = t01.id
-        requester_name = t01.name
-        requester_chat_id = t01.telegram_chat_id
+        t05 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T05"))).scalar_one()
+        requester_id = t05.id
+        requester_name = t05.name
+        requester_chat_id = t05.telegram_chat_id
 
     initial_state: SubState = {
         "requester_id": requester_id,

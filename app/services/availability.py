@@ -20,11 +20,12 @@ async def find_available_candidates_for_slot(
     3. Have NO scheduled master class at that period on that weekday.
     4. Are NOT already covering as an accepted substitute for any class during that period on target_date.
     """
-    # 1. Fetch all registered teachers except requester
+    # 1. Fetch all registered teachers eligible to substitute except requester
     teachers_res = await session.execute(
         select(Teacher)
         .where(
             Teacher.telegram_chat_id.isnot(None),
+            Teacher.can_substitute.is_(True),
             Teacher.id != requester_id,
         )
     )

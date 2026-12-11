@@ -56,6 +56,13 @@
               </div>
             </td>
           </tr>
+          {% else %}
+          <tr>
+            <td colspan="4" class="py-14 px-6 text-center">
+              <div class="text-sm font-semibold text-slate-800">No Faculty Data Available</div>
+              <p class="text-xs text-slate-500 mt-1"><a href="/upload" class="text-indigo-600 font-medium hover:underline">Upload a timetable</a> to populate fairness metrics.</p>
+            </td>
+          </tr>
           {% endfor %}
         </tbody>
       </table>

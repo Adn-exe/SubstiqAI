@@ -1,5 +1,6 @@
 import logging
 from typing import Optional
+from telegram import BotCommand
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -12,8 +13,12 @@ from telegram.ext import (
 from app.config import settings
 from app.bot.sender import set_bot_instance
 from app.bot.handlers import (
+    cancel_command,
+    free_command,
     help_command,
+    mycovers_command,
     mystatus_command,
+    nextclass_command,
     start_command,
     today_command,
     tomorrow_command,
@@ -34,10 +39,14 @@ def create_bot_application() -> Optional[Application]:
     app = ApplicationBuilder().token(settings.TELEGRAM_BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("nextclass", nextclass_command))
     app.add_handler(CommandHandler("today", today_command))
     app.add_handler(CommandHandler("tomorrow", tomorrow_command))
-    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("free", free_command))
+    app.add_handler(CommandHandler("mycovers", mycovers_command))
     app.add_handler(CommandHandler("mystatus", mystatus_command))
+    app.add_handler(CommandHandler("cancel", cancel_command))
+    app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CallbackQueryHandler(handle_callback_query))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_agent_free_text_request))
 
@@ -54,6 +63,20 @@ async def start_bot_background() -> None:
     logger.info("Initializing and starting Telegram bot in polling mode...")
     await bot_app.initialize()
     set_bot_instance(bot_app.bot)
+    try:
+        await bot_app.bot.set_my_commands([
+            BotCommand("nextclass", "Your next upcoming class & countdown"),
+            BotCommand("today", "Today's full timetable"),
+            BotCommand("tomorrow", "Tomorrow's full timetable"),
+            BotCommand("free", "Your free periods today"),
+            BotCommand("mycovers", "Upcoming confirmed substitutions"),
+            BotCommand("mystatus", "Recent request statuses"),
+            BotCommand("cancel", "Cancel an active request"),
+            BotCommand("help", "Show all commands & examples"),
+            BotCommand("start", "Connect or view quick commands"),
+        ])
+    except Exception as e:
+        logger.warning(f"Could not set Telegram bot commands menu: {e}")
     await bot_app.start()
     await bot_app.updater.start_polling(drop_pending_updates=False)
     logger.info("Telegram bot polling started successfully.")

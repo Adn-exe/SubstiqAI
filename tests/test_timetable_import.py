@@ -40,8 +40,8 @@ async def test_valid_sample_workbook():
     sample_bytes = generate_sample_workbook()
     df_teachers, df_timetable, errors = validate_workbook(sample_bytes)
     assert len(errors) == 0
-    assert len(df_teachers) == 8
-    assert len(df_timetable) == 72
+    assert len(df_teachers) == 16
+    assert len(df_timetable) == 126
 
 
 @pytest.mark.asyncio

@@ -101,9 +101,9 @@ async def test_reminder_lead_time_and_idempotency():
         sent_messages.append({"chat_id": chat_id, "text": text})
 
     async with async_session() as session:
-        # Register T01 with chat_id
-        t01 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T01"))).scalar_one()
-        t01.telegram_chat_id = 111222333
+        # Register T05 (Mr. Ede Naveen, Monday Period 1 at 09:00) with chat_id
+        t05 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T05"))).scalar_one()
+        t05.telegram_chat_id = 111222333
         await session.commit()
 
     try:
@@ -114,7 +114,7 @@ async def test_reminder_lead_time_and_idempotency():
 
         # Verify message text
         msg = next(m for m in sent_messages if m["chat_id"] == 111222333)
-        assert "Period 1 starting at 09:00" in msg["text"]
+        assert "*Period 1* starting at `09:00`" in msg["text"]
 
         # Second check: simulated restart / next tick -> IDEMPOTENCY: should send 0 new reminders
         sent_messages.clear()
@@ -162,7 +162,7 @@ async def test_reminder_for_substituted_period_includes_covering():
         assert sent_count >= 1
 
         sub_msg = next(m for m in sent_messages if m["chat_id"] == 444555666)
-        assert "covering for" in sub_msg["text"]
+        assert "covering for" in sub_msg["text"].lower()
         assert t01.name in sub_msg["text"]
     finally:
         settings.FAKE_NOW = None

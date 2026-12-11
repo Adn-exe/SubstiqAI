@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -25,20 +26,19 @@
       <div class="flex items-center justify-between h-16">
         <a href="/" class="flex items-center gap-2.5 group">
           <div class="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shadow-sm group-hover:bg-indigo-700 transition">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
-            </svg>
+            <i data-lucide="zap" class="w-4 h-4"></i>
           </div>
           <span class="font-bold text-lg tracking-tight text-slate-900">Substiq<span class="text-indigo-600">AI</span></span>
         </a>
 
         {% if authenticated %}
         <nav class="flex items-center gap-1 text-sm font-medium">
-          <a href="/upload" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'upload' %}bg-indigo-50 text-indigo-700 font-semibold{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">Upload</a>
-          <a href="/teachers" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'teachers' %}bg-indigo-50 text-indigo-700 font-semibold{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">Teachers</a>
           <a href="/today" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'today' %}bg-indigo-50 text-indigo-700 font-semibold{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">Today</a>
+          <a href="/teachers" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'teachers' %}bg-indigo-50 text-indigo-700 font-semibold{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">Teachers</a>
+          <a href="/manage" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'manage' %}bg-indigo-50 text-indigo-700 font-semibold{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">Manage</a>
           <a href="/substitutions" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'substitutions' %}bg-indigo-50 text-indigo-700 font-semibold{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">Substitutions</a>
           <a href="/fairness" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'fairness' %}bg-indigo-50 text-indigo-700 font-semibold{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">Fairness</a>
+          <a href="/upload" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'upload' %}bg-indigo-50 text-indigo-700 font-semibold{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">Upload</a>
           {% if demo_mode %}
           <a href="/demo" class="px-3 py-1.5 rounded-lg transition {% if active_tab == 'demo' %}bg-amber-50 text-amber-700 font-semibold{% else %}text-amber-600 hover:text-amber-800 hover:bg-amber-50/70{% endif %}">Demo</a>
           {% endif %}
@@ -65,6 +65,22 @@
         copyToClipboard(btn.dataset.copyText || "", btn.dataset.btnId || btn.id);
       }
     });
+
+    document.addEventListener("submit", function(e) {
+      const form = e.target;
+      const submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn && !submitBtn.disabled) {
+        const loadingText = submitBtn.dataset.loadingText || "Processing...";
+        submitBtn.disabled = true;
+        submitBtn.classList.add("opacity-75", "cursor-wait");
+        submitBtn.innerHTML = `<i data-lucide="loader-2" class="animate-spin -ml-0.5 mr-2 h-3.5 w-3.5 inline-block"></i>${loadingText}`;
+        if (window.lucide) { window.lucide.createIcons(); }
+      }
+    });
+
+    if (window.lucide) {
+      window.lucide.createIcons();
+    }
 
     function copyToClipboard(text, btnId) {
       navigator.clipboard.writeText(text).then(function() {

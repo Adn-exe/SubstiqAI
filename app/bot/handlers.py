@@ -7,9 +7,20 @@ from sqlalchemy import select
 
 from app.db.models import Substitution, Teacher
 from app.db.session import async_session
-from app.services.schedule import get_current_time, get_teacher_schedule_for_date
+from app.services.schedule import (
+    get_current_time,
+    get_free_periods_for_teacher,
+    get_next_class_for_teacher,
+    get_teacher_relieved_slots_for_date,
+    get_teacher_schedule_for_date,
+    get_upcoming_covers_for_teacher,
+)
 from app.bot.messages import (
+    format_commands_overview,
+    format_free_periods_message,
     format_help_message,
+    format_mycovers_message,
+    format_next_class_message,
     format_schedule_message,
     format_welcome_message,
 )
@@ -67,15 +78,17 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
         if teacher:
             await update.message.reply_text(
-                f"Hello *{teacher.name}*! You are already registered with SubstiqAI.\n\n"
-                f"Type /today to view today's periods or message me to request a substitute.",
+                f"👋 Hello *{teacher.name}*! You are connected with *SubstiqAI*.\n\n"
+                f"{format_commands_overview()}",
                 parse_mode=ParseMode.MARKDOWN,
             )
         else:
+            from app.config import settings
             await update.message.reply_text(
                 "👋 Welcome to *SubstiqAI*!\n\n"
-                "To connect your account, please click the registration link provided to you by your college coordinator:\n"
-                "`https://t.me/<bot>?start=YOUR_CODE`",
+                "To connect your account, click the registration link provided by your coordinator, "
+                "or *paste your registration link or code directly here*:\n"
+                f"`https://t.me/{settings.TELEGRAM_BOT_USERNAME}?start=YOUR_CODE`",
                 parse_mode=ParseMode.MARKDOWN,
             )
 
@@ -98,9 +111,17 @@ async def today_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
 
-        target_date = get_current_time().date()
+        now = get_current_time()
+        target_date = now.date()
         schedule_items = await get_teacher_schedule_for_date(session, teacher.id, target_date)
-        msg = format_schedule_message(teacher.name, target_date, schedule_items)
+        relieved_items = await get_teacher_relieved_slots_for_date(session, teacher.id, target_date)
+        msg = format_schedule_message(
+            teacher.name,
+            target_date,
+            schedule_items,
+            current_hhmm=now.strftime("%H:%M"),
+            relieved_items=relieved_items,
+        )
         await update.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN)
 
 
@@ -124,7 +145,13 @@ async def tomorrow_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
         target_date = get_current_time().date() + timedelta(days=1)
         schedule_items = await get_teacher_schedule_for_date(session, teacher.id, target_date)
-        msg = format_schedule_message(teacher.name, target_date, schedule_items)
+        relieved_items = await get_teacher_relieved_slots_for_date(session, teacher.id, target_date)
+        msg = format_schedule_message(
+            teacher.name,
+            target_date,
+            schedule_items,
+            relieved_items=relieved_items,
+        )
         await update.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN)
 
 
@@ -154,17 +181,39 @@ async def mystatus_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             )
             return
 
-        # Query pending/active substitutions where teacher is requester or candidate
+        # Query recent substitutions where teacher is requester or candidate
+        from sqlalchemy.orm import selectinload
+        from app.db.models import ScheduleInstance
+
         sub_res = await session.execute(
             select(Substitution)
+            .options(
+                selectinload(Substitution.instance).selectinload(ScheduleInstance.master_slot),
+                selectinload(Substitution.original_teacher),
+                selectinload(Substitution.substitute_teacher),
+            )
             .where(
                 (Substitution.original_teacher_id == teacher.id) |
                 (Substitution.substitute_teacher_id == teacher.id)
             )
-            .order_by(Substitution.created_at.desc())
-            .limit(5)
+            .order_by(Substitution.created_at.desc(), Substitution.id.desc())
+            .limit(15)
         )
-        subs = sub_res.scalars().all()
+        all_subs = sub_res.scalars().all()
+
+        # Deduplicate by schedule_instance_id: show only the latest status per class slot,
+        # and never show stale awaiting/pending entries once a slot is accepted.
+        seen_instances = set()
+        subs = []
+        for s in all_subs:
+            if s.schedule_instance_id in seen_instances:
+                continue
+            if s.instance and s.instance.status == "substituted" and s.status in ("pending_approval", "awaiting_candidate"):
+                continue
+            seen_instances.add(s.schedule_instance_id)
+            subs.append(s)
+            if len(subs) >= 5:
+                break
 
         if not subs:
             await update.message.reply_text(
@@ -173,10 +222,148 @@ async def mystatus_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             )
             return
 
-        lines = ["📋 *Recent Substitution Status:*\n"]
+        lines = ["📋 *Recent Substitution Requests*\n"]
         for s in subs:
             is_req = s.original_teacher_id == teacher.id
             role = "Requester" if is_req else "Substitute"
-            lines.append(f"• Request #{s.id} ({role}): *{s.status.upper()}*")
+            badge = {"accepted": "✅", "declined": "❌", "cancelled": "🚫", "awaiting_candidate": "⏳"}.get(s.status, "•")
+            slot = s.instance.master_slot if s.instance else None
+            slot_line = f"Period {slot.period} • {slot.class_name} ({slot.subject})" if slot else f"Request #{s.id}"
+            other_name = (s.substitute_teacher.name if is_req and s.substitute_teacher else s.original_teacher.name if not is_req and s.original_teacher else None)
+            with_str = f" — _{other_name}_" if other_name else ""
+            lines.append(
+                f"{badge} *{slot_line}* ({role})\n"
+                f"   Status: *{s.status.replace('_', ' ').title()}*{with_str}\n"
+            )
 
-        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
+        await update.message.reply_text("\n".join(lines).strip(), parse_mode=ParseMode.MARKDOWN)
+
+
+async def nextclass_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_chat:
+        return
+
+    chat_id = update.effective_chat.id
+    async with async_session() as session:
+        teacher = (
+            await session.execute(select(Teacher).where(Teacher.telegram_chat_id == chat_id))
+        ).scalars().first()
+
+        if not teacher:
+            await update.message.reply_text(
+                "⚠️ You are not registered yet. Please use the registration link provided by your coordinator.",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            return
+
+        info = await get_next_class_for_teacher(session, teacher.id, get_current_time())
+        await update.message.reply_text(
+            format_next_class_message(teacher.name, info),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+
+
+async def free_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_chat:
+        return
+
+    chat_id = update.effective_chat.id
+    async with async_session() as session:
+        teacher = (
+            await session.execute(select(Teacher).where(Teacher.telegram_chat_id == chat_id))
+        ).scalars().first()
+
+        if not teacher:
+            await update.message.reply_text(
+                "⚠️ You are not registered yet. Please use the registration link provided by your coordinator.",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            return
+
+        target_date = get_current_time().date()
+        free_periods = await get_free_periods_for_teacher(session, teacher.id, target_date)
+        await update.message.reply_text(
+            format_free_periods_message(teacher.name, target_date, free_periods),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+
+
+async def mycovers_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_chat:
+        return
+
+    chat_id = update.effective_chat.id
+    async with async_session() as session:
+        teacher = (
+            await session.execute(select(Teacher).where(Teacher.telegram_chat_id == chat_id))
+        ).scalars().first()
+
+        if not teacher:
+            await update.message.reply_text(
+                "⚠️ You are not registered yet. Please use the registration link provided by your coordinator.",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            return
+
+        covers = await get_upcoming_covers_for_teacher(session, teacher.id, get_current_time().date())
+        await update.message.reply_text(
+            format_mycovers_message(teacher.name, covers),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+
+
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_chat:
+        return
+
+    chat_id = update.effective_chat.id
+    async with async_session() as session:
+        teacher = (
+            await session.execute(select(Teacher).where(Teacher.telegram_chat_id == chat_id))
+        ).scalars().first()
+
+        if not teacher:
+            await update.message.reply_text(
+                "⚠️ You are not registered yet.",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            return
+
+        from app.db.models import SubRequest
+
+        active_reqs = (
+            await session.execute(
+                select(SubRequest).where(
+                    SubRequest.requester_teacher_id == teacher.id,
+                    SubRequest.state.in_(["active", "awaiting_clarification", "draft_created", "approved"]),
+                )
+            )
+        ).scalars().all()
+
+        pending_subs = (
+            await session.execute(
+                select(Substitution).where(
+                    Substitution.original_teacher_id == teacher.id,
+                    Substitution.status.in_(["pending_approval", "awaiting_candidate"]),
+                )
+            )
+        ).scalars().all()
+
+        if not active_reqs and not pending_subs:
+            await update.message.reply_text(
+                "ℹ️ You have no active or pending substitution requests to cancel.",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            return
+
+        for req in active_reqs:
+            req.state = "cancelled"
+        for sub in pending_subs:
+            sub.status = "cancelled"
+            sub.decided_at = datetime.now(timezone.utc)
+        await session.commit()
+
+        await update.message.reply_text(
+            f"❌ Cancelled *{len(active_reqs)}* active request(s) and *{len(pending_subs)}* pending substitution(s).",
+            parse_mode=ParseMode.MARKDOWN,
+        )

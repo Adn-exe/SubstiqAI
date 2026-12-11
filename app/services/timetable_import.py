@@ -208,8 +208,11 @@ def validate_workbook(file_bytes: bytes) -> Tuple[Optional[pd.DataFrame], Option
         elif _has_formula_prefix(subject):
             errors.append(ImportErrorDetail(sheet="Timetable", row=excel_row_num, message="'subject' cannot start with a formula character (=, +, -, @)"))
 
-        # Check for teacher overlap if valid
-        if t_id and day in VALID_DAYS and period_val and start_t and end_t and end_t > start_t:
+        # Check for teacher overlap if valid (skip for non-substitutable coordinator/shared blocks)
+        is_sub_raw = str(row["is_substitutable"]).strip().lower() if "is_substitutable" in df_timetable.columns else "true"
+        slot_is_substitutable = is_sub_raw not in ("false", "0", "no")
+
+        if t_id and day in VALID_DAYS and period_val and start_t and end_t and end_t > start_t and slot_is_substitutable:
             if t_id not in teacher_slots:
                 teacher_slots[t_id] = {}
             if day not in teacher_slots[t_id]:
@@ -266,12 +269,17 @@ async def import_timetable_excel(session: AsyncSession, file_bytes: bytes) -> Im
         name = str(row["name"]).strip()
         dept = str(row["department"]).strip()
         subjects_list = [s.strip() for s in str(row["subjects"]).split(";") if s.strip()]
+        role = str(row["role"]).strip() if "role" in df_teachers.columns and str(row["role"]).strip() else "Faculty"
+        max_subs_raw = str(row["max_subs_per_week"]).strip() if "max_subs_per_week" in df_teachers.columns else ""
+        can_substitute = max_subs_raw != "0"
 
         if t_id in existing_teachers:
             t = existing_teachers[t_id]
             t.name = name
             t.department = dept
             t.subjects = subjects_list
+            t.role = role
+            t.can_substitute = can_substitute
             code_to_teacher_obj[t_id] = t
         else:
             reg_code = secrets.token_hex(4).upper()
@@ -281,6 +289,8 @@ async def import_timetable_excel(session: AsyncSession, file_bytes: bytes) -> Im
                 department=dept,
                 subjects_json=json.dumps(subjects_list),
                 registration_code=reg_code,
+                role=role,
+                can_substitute=can_substitute,
             )
             session.add(t)
             code_to_teacher_obj[t_id] = t
@@ -291,11 +301,11 @@ async def import_timetable_excel(session: AsyncSession, file_bytes: bytes) -> Im
     from app.db.models import ScheduleInstance
 
     existing_slots_res = await session.execute(select(MasterSlot))
-    existing_slots_map: Dict[Tuple[int, str, int], MasterSlot] = {
-        (s.teacher_id, s.day_of_week, s.period): s
+    existing_slots_map: Dict[Tuple[int, str, int, str], MasterSlot] = {
+        (s.teacher_id, s.day_of_week, s.period, s.class_name): s
         for s in existing_slots_res.scalars().all()
     }
-    seen_slot_keys: Set[Tuple[int, str, int]] = set()
+    seen_slot_keys: Set[Tuple[int, str, int, str]] = set()
 
     slots_count = 0
     for _, row in df_timetable.iterrows():
@@ -306,17 +316,25 @@ async def import_timetable_excel(session: AsyncSession, file_bytes: bytes) -> Im
         end_t = parse_time_str(str(row["end_time"]).strip())
         class_name = str(row["class_name"]).strip()
         subject = str(row["subject"]).strip()
+        subject_code = str(row["subject_code"]).strip() if "subject_code" in df_timetable.columns and str(row["subject_code"]).strip() else None
+        room = str(row["room"]).strip() if "room" in df_timetable.columns and str(row["room"]).strip() else None
+        slot_type = str(row["slot_type"]).strip() if "slot_type" in df_timetable.columns and str(row["slot_type"]).strip() else "Theory"
+        is_sub_raw = str(row["is_substitutable"]).strip().lower() if "is_substitutable" in df_timetable.columns else "true"
+        is_substitutable = is_sub_raw not in ("false", "0", "no")
 
         teacher = code_to_teacher_obj[t_id]
-        key = (teacher.id, day, period)
+        key = (teacher.id, day, period, class_name)
         seen_slot_keys.add(key)
 
         if key in existing_slots_map:
             slot = existing_slots_map[key]
             slot.start_time = format_time_str(start_t)
             slot.end_time = format_time_str(end_t)
-            slot.class_name = class_name
             slot.subject = subject
+            slot.subject_code = subject_code
+            slot.room = room
+            slot.slot_type = slot_type
+            slot.is_substitutable = is_substitutable
         else:
             slot = MasterSlot(
                 teacher_id=teacher.id,
@@ -326,6 +344,10 @@ async def import_timetable_excel(session: AsyncSession, file_bytes: bytes) -> Im
                 end_time=format_time_str(end_t),
                 class_name=class_name,
                 subject=subject,
+                subject_code=subject_code,
+                room=room,
+                slot_type=slot_type,
+                is_substitutable=is_substitutable,
             )
             session.add(slot)
         slots_count += 1

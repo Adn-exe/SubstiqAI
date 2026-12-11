@@ -14,15 +14,22 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.models import ScheduleInstance, Substitution, Teacher
+from app.db.models import MasterSlot, ScheduleInstance, Substitution, Teacher
 from app.db.session import get_db
+from app.services.excel_sync import sync_db_to_excel
 from app.services.schedule import (
     get_current_time,
     get_effective_teacher_for_instance,
     get_or_create_instances_for_date,
 )
-from app.services.timetable_import import import_timetable_excel
-from seed.make_seed import SAMPLE_XLSX_PATH, generate_sample_workbook
+from app.services.timetable_import import (
+    VALID_DAYS,
+    _has_formula_prefix,
+    format_time_str,
+    import_timetable_excel,
+    parse_time_str,
+)
+from seed.make_seed import OFFICIAL_XLSX_PATH, SAMPLE_XLSX_PATH, generate_sample_workbook
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent / "templates"))
@@ -356,6 +363,7 @@ async def teachers_page(
 @router.get("/today", response_class=HTMLResponse)
 async def today_page(
     request: Request,
+    class_filter: str = "All",
     authenticated: bool = Depends(is_authenticated),
     db: AsyncSession = Depends(get_db),
 ):
@@ -367,10 +375,13 @@ async def today_page(
     day_name = now.strftime("%a")  # Mon..Sun
 
     instances = await get_or_create_instances_for_date(db, today)
+    class_names = sorted({inst.master_slot.class_name for inst in instances})
 
     slots_view = []
     for inst in instances:
         slot = inst.master_slot
+        if class_filter != "All" and slot.class_name != class_filter:
+            continue
         eff_teacher, is_covering, covering_for = await get_effective_teacher_for_instance(db, inst)
         orig_teacher = slot.teacher
         slots_view.append({
@@ -379,13 +390,15 @@ async def today_page(
             "end_time": slot.end_time,
             "class_name": slot.class_name,
             "subject": slot.subject,
+            "room": slot.room or "",
+            "is_substitutable": slot.is_substitutable,
             "original_teacher_name": orig_teacher.name if orig_teacher else "Faculty",
             "effective_teacher_name": eff_teacher.name,
             "is_substituted": is_covering,
             "status": inst.status,
         })
 
-    slots_view.sort(key=lambda s: (s["period"], s["start_time"]))
+    slots_view.sort(key=lambda s: (s["class_name"], s["period"], s["start_time"]))
 
     return templates.TemplateResponse(
         request=request,
@@ -396,7 +409,9 @@ async def today_page(
             "demo_mode": settings.DEMO_MODE,
             "current_date_str": now.strftime("%A, %d %B %Y"),
             "current_day_name": day_name,
-            "simulated_time_str": settings.FAKE_NOW or now.strftime("%H:%M:%S"),
+            "simulated_time_str": settings.FAKE_NOW or (f"{now.strftime('%Y-%m-%d %H:%M:%S')} (Demo)" if settings.DEMO_MODE else now.strftime("%H:%M:%S")),
+            "class_names": class_names,
+            "class_filter": class_filter,
             "slots": slots_view,
         },
     )
@@ -647,6 +662,18 @@ async def demo_action(
                 )
                 notice = f"Simulated request started for {t.name}."
 
+    elif action == "edit" and thread_id:
+        edited_text = raw_message.strip()[:600]
+        if edited_text:
+            graph = await get_graph()
+            await graph.ainvoke(
+                Command(resume={"action": "edit", "edited_text": edited_text}),
+                config={"configurable": {"thread_id": thread_id}},
+            )
+            notice = "Updated drafted request message."
+        else:
+            notice = "Message cannot be empty."
+
     elif action in {"approve", "switch", "cancel", "accept", "decline"} and thread_id:
         graph = await get_graph()
         if action in {"approve", "switch", "cancel"}:
@@ -659,3 +686,238 @@ async def demo_action(
     if out_thread:
         url += f"&thread_id={quote(out_thread)}"
     return RedirectResponse(url=url, status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.get("/export-excel")
+async def export_live_excel(
+    authenticated: bool = Depends(is_authenticated),
+    db: AsyncSession = Depends(get_db),
+):
+    if not authenticated:
+        return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
+    await sync_db_to_excel(db, OFFICIAL_XLSX_PATH)
+    with open(OFFICIAL_XLSX_PATH, "rb") as f:
+        content = f.read()
+    return FastAPIResponse(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=official_timetable.xlsx"},
+    )
+
+
+@router.get("/manage", response_class=HTMLResponse)
+async def manage_page(
+    request: Request,
+    class_filter: str = "All",
+    day_filter: str = "All",
+    notice: Optional[str] = None,
+    authenticated: bool = Depends(is_authenticated),
+    db: AsyncSession = Depends(get_db),
+):
+    if not authenticated:
+        return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
+
+    t_res = await db.execute(select(Teacher).order_by(Teacher.teacher_code))
+    teachers = t_res.scalars().all()
+
+    s_res = await db.execute(select(MasterSlot).options(selectinload(MasterSlot.teacher)))
+    all_slots = s_res.scalars().all()
+
+    class_names = sorted({s.class_name for s in all_slots})
+    day_order = {"Mon": 1, "Tue": 2, "Wed": 3, "Thu": 4, "Fri": 5, "Sat": 6}
+    filtered_slots = [
+        s for s in all_slots
+        if (class_filter == "All" or s.class_name == class_filter)
+        and (day_filter == "All" or s.day_of_week == day_filter)
+    ]
+    filtered_slots.sort(key=lambda s: (s.class_name, day_order.get(s.day_of_week, 9), s.period))
+
+    csrf_token = generate_csrf_token()
+    resp = templates.TemplateResponse(
+        request=request,
+        name="manage.html",
+        context={
+            "authenticated": True,
+            "active_tab": "manage",
+            "demo_mode": settings.DEMO_MODE,
+            "csrf_token": csrf_token,
+            "teachers": teachers,
+            "slots": filtered_slots,
+            "class_names": class_names,
+            "class_filter": class_filter,
+            "day_filter": day_filter,
+            "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+            "notice": notice,
+        },
+    )
+    _set_csrf_cookie(resp, request, csrf_token)
+    return resp
+
+
+@router.post("/manage/slot")
+async def manage_save_slot(
+    slot_id: Optional[int] = Form(None),
+    class_name: str = Form(...),
+    day_of_week: str = Form(...),
+    period: int = Form(...),
+    start_time: str = Form(...),
+    end_time: str = Form(...),
+    teacher_id: int = Form(...),
+    subject: str = Form(...),
+    subject_code: str = Form(""),
+    room: str = Form(""),
+    slot_type: str = Form("Theory"),
+    is_substitutable: Optional[str] = Form(None),
+    csrf_token: str = Form(""),
+    csrf_cookie: Optional[str] = Cookie(None, alias=CSRF_COOKIE_NAME),
+    authenticated: bool = Depends(is_authenticated),
+    db: AsyncSession = Depends(get_db),
+):
+    if not authenticated:
+        return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
+    if not verify_csrf_token(csrf_cookie, csrf_token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
+
+    from urllib.parse import quote
+
+    is_sub_bool = is_substitutable == "on" or is_substitutable == "true"
+    day_clean = day_of_week.strip()
+    start_t = parse_time_str(start_time.strip())
+    end_t = parse_time_str(end_time.strip())
+
+    if day_clean not in VALID_DAYS:
+        return RedirectResponse(url=f"/manage?notice={quote('Invalid day. Must be Mon-Sat.')}", status_code=status.HTTP_303_SEE_OTHER)
+    if not (1 <= period <= 8):
+        return RedirectResponse(url=f"/manage?notice={quote('Period must be between 1 and 8.')}", status_code=status.HTTP_303_SEE_OTHER)
+    if not start_t or not end_t or end_t <= start_t:
+        return RedirectResponse(url=f"/manage?notice={quote('Invalid start/end time (HH:MM, end must be after start).')}", status_code=status.HTTP_303_SEE_OTHER)
+
+    for val in (class_name.strip(), subject.strip(), subject_code.strip(), room.strip()):
+        if _has_formula_prefix(val):
+            return RedirectResponse(url=f"/manage?notice={quote('Fields cannot start with formula characters (=, +, -, @).')}", status_code=status.HTTP_303_SEE_OTHER)
+
+    teacher_exists = (await db.execute(select(Teacher.id).where(Teacher.id == teacher_id))).scalar_one_or_none()
+    if not teacher_exists:
+        return RedirectResponse(url=f"/manage?notice={quote('Selected faculty member not found.')}", status_code=status.HTTP_303_SEE_OTHER)
+
+    start_fmt = format_time_str(start_t)
+    end_fmt = format_time_str(end_t)
+
+    if slot_id:
+        slot = (await db.execute(select(MasterSlot).where(MasterSlot.id == slot_id))).scalar_one_or_none()
+        if not slot:
+            raise HTTPException(status_code=404, detail="Slot not found")
+        slot.class_name = class_name.strip()
+        slot.day_of_week = day_clean
+        slot.period = period
+        slot.start_time = start_fmt
+        slot.end_time = end_fmt
+        slot.teacher_id = teacher_id
+        slot.subject = subject.strip()
+        slot.subject_code = subject_code.strip() or None
+        slot.room = room.strip() or None
+        slot.slot_type = slot_type.strip() or "Theory"
+        slot.is_substitutable = is_sub_bool
+        msg = f"Updated {slot.class_name} {slot.day_of_week} P{slot.period} and synced to Excel."
+    else:
+        slot = MasterSlot(
+            class_name=class_name.strip(),
+            day_of_week=day_clean,
+            period=period,
+            start_time=start_fmt,
+            end_time=end_fmt,
+            teacher_id=teacher_id,
+            subject=subject.strip(),
+            subject_code=subject_code.strip() or None,
+            room=room.strip() or None,
+            slot_type=slot_type.strip() or "Theory",
+            is_substitutable=is_sub_bool,
+        )
+        db.add(slot)
+        msg = f"Added {slot.class_name} {slot.day_of_week} P{slot.period} and synced to Excel."
+
+    await db.commit()
+    await sync_db_to_excel(db, OFFICIAL_XLSX_PATH)
+    return RedirectResponse(url=f"/manage?notice={quote(msg)}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/manage/slot/delete")
+async def manage_delete_slot(
+    slot_id: int = Form(...),
+    csrf_token: str = Form(""),
+    csrf_cookie: Optional[str] = Cookie(None, alias=CSRF_COOKIE_NAME),
+    authenticated: bool = Depends(is_authenticated),
+    db: AsyncSession = Depends(get_db),
+):
+    if not authenticated:
+        return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
+    if not verify_csrf_token(csrf_cookie, csrf_token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
+
+    from urllib.parse import quote
+
+    slot = (await db.execute(select(MasterSlot).where(MasterSlot.id == slot_id))).scalar_one_or_none()
+    if slot:
+        await db.delete(slot)
+        await db.commit()
+        await sync_db_to_excel(db, OFFICIAL_XLSX_PATH)
+        msg = "Deleted slot and synced to Excel."
+    else:
+        msg = "Slot not found."
+    return RedirectResponse(url=f"/manage?notice={quote(msg)}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/manage/teacher")
+async def manage_add_teacher(
+    teacher_code: str = Form(...),
+    name: str = Form(...),
+    department: str = Form("AIML"),
+    subjects: str = Form(...),
+    role: str = Form("Faculty"),
+    can_substitute: Optional[str] = Form(None),
+    csrf_token: str = Form(""),
+    csrf_cookie: Optional[str] = Cookie(None, alias=CSRF_COOKIE_NAME),
+    authenticated: bool = Depends(is_authenticated),
+    db: AsyncSession = Depends(get_db),
+):
+    if not authenticated:
+        return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
+    if not verify_csrf_token(csrf_cookie, csrf_token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
+
+    import json
+    from urllib.parse import quote
+
+    code_clean = teacher_code.strip().upper()
+    for val in (code_clean, name.strip(), department.strip(), subjects.strip(), role.strip()):
+        if _has_formula_prefix(val):
+            return RedirectResponse(url=f"/manage?notice={quote('Fields cannot start with formula characters (=, +, -, @).')}", status_code=status.HTTP_303_SEE_OTHER)
+    if not code_clean or not name.strip():
+        return RedirectResponse(url=f"/manage?notice={quote('Teacher code and name are required.')}", status_code=status.HTTP_303_SEE_OTHER)
+    existing = (await db.execute(select(Teacher).where(Teacher.teacher_code == code_clean))).scalar_one_or_none()
+    subj_list = [s.strip() for s in subjects.split(";") if s.strip()]
+    can_sub = can_substitute == "on" or can_substitute == "true"
+
+    if existing:
+        existing.name = name.strip()
+        existing.department = department.strip()
+        existing.subjects = subj_list
+        existing.role = role.strip() or "Faculty"
+        existing.can_substitute = can_sub
+        msg = f"Updated {existing.name} ({code_clean}) and synced to Excel."
+    else:
+        t = Teacher(
+            teacher_code=code_clean,
+            name=name.strip(),
+            department=department.strip(),
+            subjects_json=json.dumps(subj_list),
+            registration_code=secrets.token_hex(4).upper(),
+            role=role.strip() or "Faculty",
+            can_substitute=can_sub,
+        )
+        db.add(t)
+        msg = f"Added {t.name} ({code_clean}) and synced to Excel."
+
+    await db.commit()
+    await sync_db_to_excel(db, OFFICIAL_XLSX_PATH)
+    return RedirectResponse(url=f"/manage?notice={quote(msg)}", status_code=status.HTTP_303_SEE_OTHER)

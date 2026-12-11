@@ -52,8 +52,12 @@
           </tr>
           {% else %}
           <tr>
-            <td colspan="7" class="text-center py-10 text-slate-400 text-sm">
-              No substitutions recorded yet.
+            <td colspan="7" class="py-14 px-6 text-center">
+              <div class="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-slate-100 text-slate-400 mb-3">
+                <i data-lucide="arrow-left-right" class="w-5 h-5"></i>
+              </div>
+              <div class="text-sm font-semibold text-slate-800">No Substitutions Recorded Yet</div>
+              <p class="text-xs text-slate-500 mt-1">Requests sent via Telegram{% if demo_mode %} or the <a href="/demo" class="text-indigo-600 font-medium hover:underline">Demo Console</a>{% endif %} will appear here in real time.</p>
             </td>
           </tr>
           {% endfor %}

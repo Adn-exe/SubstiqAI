@@ -3,125 +3,319 @@
 {% block title %}SubstiqAI — Demo Console{% endblock %}
 
 {% block content %}
+{% set connected_count = teachers|selectattr("is_registered")|list|length %}
 <div class="space-y-6">
   <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
     <div>
       <h1 class="text-2xl font-bold tracking-tight text-slate-900">Prototype Demo Console</h1>
-      <p class="text-sm text-slate-500 mt-0.5">Simulate teacher requests, approvals, candidate responses, and reminder ticks.</p>
+      <p class="text-sm text-slate-500 mt-0.5">Simulate teacher requests, inspect faculty ranking, and test approvals &amp; reminders.</p>
     </div>
-    <div class="inline-flex items-center gap-2 px-3 py-1.5 bg-amber-50 rounded-xl border border-amber-200 text-xs font-mono text-amber-800">
-      Time: {{ simulated_time }}
+    <div class="flex items-center gap-2">
+      <span class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-700 shadow-sm">
+        <span class="w-2 h-2 rounded-full {% if connected_count >= 2 %}bg-emerald-500{% else %}bg-amber-500{% endif %}"></span>
+        {{ connected_count }}/{{ teachers|length }} Connected
+      </span>
+      <span class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 rounded-xl border border-amber-200 text-xs font-mono text-amber-800">
+        {{ simulated_time }}
+      </span>
     </div>
   </div>
 
   {% if notice %}
-  <div class="p-4 bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-2xl text-sm font-medium">
-    {{ notice }}
+  <div class="p-4 bg-indigo-50/90 border border-indigo-200 text-indigo-900 rounded-2xl text-sm font-medium flex items-center gap-3">
+    <i data-lucide="info" class="w-5 h-5 text-indigo-600 shrink-0"></i>
+    <span>{{ notice }}</span>
   </div>
   {% endif %}
 
-  <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-    <!-- Quick Setup & Reminders -->
-    <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 space-y-4">
-      <h2 class="text-base font-semibold text-slate-900">1. Environment &amp; Reminders</h2>
-      <p class="text-xs text-slate-500">
-        Connected faculty: <strong>{{ teachers|selectattr("is_registered")|list|length }}</strong> / {{ teachers|length }}.
-        At least 2 connected teachers are needed so candidates are available.
-      </p>
-      <div class="flex flex-wrap gap-3">
-        <form method="POST" action="/demo/action">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="action" value="connect_demo_faculty">
-          <button type="submit" class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-xl transition">
-            Connect Unregistered Faculty (Demo)
-          </button>
-        </form>
-        <form method="POST" action="/demo/action">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="action" value="trigger_reminders">
-          <button type="submit" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-xl transition">
-            Trigger Reminder Tick Now
-          </button>
-        </form>
-      </div>
-    </div>
-
-    <!-- Simulate Request -->
-    <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 space-y-4">
-      <h2 class="text-base font-semibold text-slate-900">2. Simulate Teacher Request</h2>
-      <form method="POST" action="/demo/action" class="space-y-3">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="action" value="simulate_request">
-        <div>
-          <label class="block text-xs font-medium text-slate-600 mb-1">Requester</label>
-          <select name="teacher_id" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm">
-            {% for t in teachers %}
-            <option value="{{ t.id }}">{{ t.name }} ({{ t.teacher_code }} • {{ t.department }})</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div>
-          <label class="block text-xs font-medium text-slate-600 mb-1">Natural Language Message</label>
-          <input type="text" name="raw_message" required
-                 placeholder="e.g. I have a fever tomorrow period 2"
-                 class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm">
-        </div>
-        <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-xl transition">
-          Run Agent Workflow
-        </button>
-      </form>
-    </div>
-  </div>
-
-  {% if graph_state %}
-  <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
+  {% if connected_count < 2 %}
+  <div class="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div class="flex items-start gap-3">
+      <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-600 mt-0.5 shrink-0"></i>
       <div>
-        <h2 class="text-base font-semibold text-slate-900">3. Active Workflow State</h2>
-        <p class="text-xs font-mono text-slate-400">Thread: {{ thread_id }} &bull; Status: {{ graph_state.get("status") }}</p>
+        <h3 class="text-sm font-semibold text-amber-900">Only {{ connected_count }} teacher connected</h3>
+        <p class="text-xs text-amber-800 mt-0.5">Connect at least 2 faculty members so the agent has eligible substitute candidates to rank.</p>
       </div>
-      {% if next_nodes %}
-      <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
-        Paused at: {{ next_nodes|join(", ") }}
-      </span>
+    </div>
+    <form method="POST" action="/demo/action" class="shrink-0">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="connect_demo_faculty">
+      <button type="submit" data-loading-text="Connecting..." class="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl shadow-sm transition">
+        Connect All Demo Faculty
+      </button>
+    </form>
+  </div>
+  {% endif %}
+
+  <div class="grid grid-cols-1 lg:grid-cols-5 gap-6">
+    <!-- Left Column: Controls -->
+    <div class="lg:col-span-2 space-y-6">
+      <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 space-y-4">
+        <h2 class="text-sm font-semibold text-slate-900 uppercase tracking-wider">1. Simulate Request</h2>
+        <form method="POST" action="/demo/action" class="space-y-3.5">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="action" value="simulate_request">
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">Requester Faculty</label>
+            <select name="teacher_id" class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500">
+              {% for t in teachers %}
+              <option value="{{ t.id }}">{{ t.name }} ({{ t.teacher_code }} • {{ t.department }})</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">Natural Language Message</label>
+            <input id="demo-msg-input" type="text" name="raw_message" required
+                   placeholder="e.g. I have a fever today period 1"
+                   class="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500">
+            <div class="flex flex-wrap gap-1.5 mt-2">
+              <button type="button" onclick="document.getElementById('demo-msg-input').value='I have a fever today period 1'"
+                      class="px-2 py-1 text-[11px] bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 rounded-lg transition">
+                Fever today P1
+              </button>
+              <button type="button" onclick="document.getElementById('demo-msg-input').value='Dentist appointment tomorrow period 2'"
+                      class="px-2 py-1 text-[11px] bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 rounded-lg transition">
+                Dentist tomorrow P2
+              </button>
+              <button type="button" onclick="document.getElementById('demo-msg-input').value='Unwell tomorrow'"
+                      class="px-2 py-1 text-[11px] bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 rounded-lg transition">
+                Ambiguous (Clarify)
+              </button>
+            </div>
+          </div>
+          <button type="submit" data-loading-text="Analyzing availability & ranking..."
+                  class="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl shadow-sm transition">
+            Run Agent Workflow
+          </button>
+        </form>
+      </div>
+
+      <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 space-y-3">
+        <h2 class="text-sm font-semibold text-slate-900 uppercase tracking-wider">2. Setup &amp; Reminders</h2>
+        <div class="flex flex-col gap-2.5">
+          <form method="POST" action="/demo/action">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="connect_demo_faculty">
+            <button type="submit" data-loading-text="Connecting faculty..."
+                    class="w-full py-2 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-xl transition">
+              Connect Unregistered Faculty (Demo)
+            </button>
+          </form>
+          <form method="POST" action="/demo/action">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="trigger_reminders">
+            <button type="submit" data-loading-text="Checking upcoming periods..."
+                    class="w-full py-2 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-xl transition">
+              Trigger Reminder Tick Now
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Live Workflow Inspector -->
+    <div class="lg:col-span-3">
+      {% if graph_state %}
+      {% set st = graph_state.get("status", "") %}
+      {% set parsed = graph_state.get("parsed", {}) %}
+      {% set affected = graph_state.get("affected_instances", []) %}
+      {% set candidates = graph_state.get("candidates", []) %}
+      {% set idx = graph_state.get("current_candidate_index", 0) %}
+
+      <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80 space-y-5">
+        <!-- Header + Stepper -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          <div>
+            <h2 class="text-base font-semibold text-slate-900">Agent Workflow Inspector</h2>
+            <p class="text-xs font-mono text-slate-400 mt-0.5">{{ graph_state.get("requester_name") }} &bull; {{ st }}</p>
+          </div>
+          {% if "human_approval" in next_nodes %}
+          <span class="px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+            Awaiting Requester Approval
+          </span>
+          {% elif "notify_candidate" in next_nodes %}
+          <span class="px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+            Awaiting Candidate Response
+          </span>
+          {% elif st == "completed" %}
+          <span class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+            Confirmed
+          </span>
+          {% elif st in ["escalated", "no_instances_found", "needs_clarification", "awaiting_clarification", "cancelled"] %}
+          <span class="px-3 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+            {{ st.replace("_", " ").title() }}
+          </span>
+          {% endif %}
+        </div>
+
+        <!-- Parsed Intent Pills -->
+        {% if parsed %}
+        <div class="grid grid-cols-3 gap-3 text-xs">
+          <div class="p-3 bg-slate-50 rounded-xl border border-slate-200/70">
+            <div class="text-slate-400 font-medium">Target Date</div>
+            <div class="font-mono font-semibold text-slate-800 mt-0.5">{{ parsed.get("target_date") or "Needs info" }}</div>
+          </div>
+          <div class="p-3 bg-slate-50 rounded-xl border border-slate-200/70">
+            <div class="text-slate-400 font-medium">Periods</div>
+            <div class="font-mono font-semibold text-slate-800 mt-0.5">{{ parsed.get("periods") or "Unspecified" }}</div>
+          </div>
+          <div class="p-3 bg-slate-50 rounded-xl border border-slate-200/70">
+            <div class="text-slate-400 font-medium">Reason</div>
+            <div class="font-semibold text-slate-800 mt-0.5 truncate">{{ parsed.get("reason") or "—" }}</div>
+          </div>
+        </div>
+        {% endif %}
+
+        <!-- Matched Slot -->
+        {% if affected %}
+        {% set slot = affected[0] %}
+        <div class="p-3.5 bg-indigo-50/60 border border-indigo-200/70 rounded-xl flex items-center justify-between text-xs">
+          <div>
+            <span class="font-semibold text-indigo-900">Period {{ slot.period }} ({{ slot.start_time }}–{{ slot.end_time }})</span>
+            <span class="text-indigo-700 ml-2">{{ slot.class_name }} &bull; {{ slot.subject }}</span>
+          </div>
+          <span class="font-mono text-indigo-600">Slot #{{ slot.instance_id }}</span>
+        </div>
+        {% endif %}
+
+        <!-- Empty / Escalated / Clarification States -->
+        {% if st in ["awaiting_clarification", "needs_clarification"] %}
+        <div class="p-6 text-center bg-amber-50/60 border border-amber-200/80 rounded-2xl space-y-2">
+          <div class="text-sm font-semibold text-amber-900">Clarification Required</div>
+          <p class="text-xs text-amber-800">{{ parsed.get("clarification_question") or "Please specify both the date and period number." }}</p>
+        </div>
+        {% elif st == "no_instances_found" %}
+        <div class="p-6 text-center bg-slate-50 border border-slate-200/80 rounded-2xl space-y-2">
+          <div class="text-sm font-semibold text-slate-800">No Matching Classes Scheduled</div>
+          <p class="text-xs text-slate-500">This faculty member has no classes scheduled for the requested date/period.</p>
+        </div>
+        {% elif st == "escalated" or (not candidates and st not in ["completed", "cancelled"]) %}
+        <div class="p-6 text-center bg-rose-50/70 border border-rose-200/80 rounded-2xl space-y-2">
+          <div class="text-sm font-semibold text-rose-900">No Eligible Substitute Available</div>
+          <p class="text-xs text-rose-700">
+            All registered faculty are either teaching during this period or declined.
+            {% if connected_count < 2 %}Connect more demo faculty on the left to test ranking.{% endif %}
+          </p>
+        </div>
+        {% endif %}
+
+        <!-- Ranked Candidates Queue -->
+        {% if candidates %}
+        <div class="space-y-2.5">
+          <h3 class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Ranked Eligible Faculty ({{ candidates|length }})</h3>
+          <div class="space-y-2">
+            {% for cand in candidates %}
+            <div class="p-3 rounded-xl border text-xs flex items-center justify-between gap-3 {% if loop.index0 == idx %}bg-indigo-50/50 border-indigo-300 ring-1 ring-indigo-200{% elif loop.index0 < idx %}bg-slate-50/60 border-slate-200 opacity-50{% else %}bg-white border-slate-200{% endif %}">
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="w-6 h-6 rounded-full flex items-center justify-center font-bold shrink-0 {% if loop.index0 == idx %}bg-indigo-600 text-white{% else %}bg-slate-100 text-slate-600{% endif %}">
+                  {{ loop.index }}
+                </span>
+                <div class="min-w-0">
+                  <div class="font-semibold text-slate-900 truncate">
+                    {{ cand.name }} <span class="font-normal text-slate-500">({{ cand.department }})</span>
+                  </div>
+                  <div class="text-slate-500 truncate">{{ cand.explanation }}</div>
+                </div>
+              </div>
+              {% if loop.index0 == idx %}
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-100 text-indigo-700 shrink-0">Active</span>
+              {% elif loop.index0 < idx %}
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-200 text-slate-600 shrink-0">Skipped/Declined</span>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+
+        <!-- Draft Message (editable when paused at human_approval) -->
+        {% if graph_state.get("draft_message") %}
+        <div class="space-y-1.5">
+          <div class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Drafted Request Message</div>
+          {% if "human_approval" in next_nodes %}
+          <form method="POST" action="/demo/action" class="space-y-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="thread_id" value="{{ thread_id }}">
+            <input type="hidden" name="action" value="edit">
+            <textarea name="raw_message" rows="3" maxlength="600"
+                      class="w-full text-xs text-slate-800 bg-slate-50 p-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500">{{ graph_state.get("draft_message") }}</textarea>
+            <button type="submit" data-loading-text="Updating draft..." class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 transition">
+              Update Draft Message
+            </button>
+          </form>
+          {% else %}
+          <div class="text-xs text-slate-700 whitespace-pre-line bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">{{ graph_state.get("draft_message") }}</div>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        <!-- Interactive Action Buttons -->
+        {% if "human_approval" in next_nodes %}
+        <div class="flex flex-wrap gap-2.5 pt-2 border-t border-slate-100">
+          <form method="POST" action="/demo/action">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="thread_id" value="{{ thread_id }}">
+            <input type="hidden" name="action" value="approve">
+            <button type="submit" data-loading-text="Dispatching..." class="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition">
+              Approve &amp; Send
+            </button>
+          </form>
+          <form method="POST" action="/demo/action">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="thread_id" value="{{ thread_id }}">
+            <input type="hidden" name="action" value="switch">
+            <button type="submit" data-loading-text="Switching..." class="px-4 py-2 text-xs font-medium rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 transition">
+              Pick Another
+            </button>
+          </form>
+          <form method="POST" action="/demo/action">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="thread_id" value="{{ thread_id }}">
+            <input type="hidden" name="action" value="cancel">
+            <button type="submit" data-loading-text="Cancelling..." class="px-4 py-2 text-xs font-medium rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 transition">
+              Cancel
+            </button>
+          </form>
+        </div>
+        {% elif "notify_candidate" in next_nodes %}
+        <div class="flex flex-wrap gap-2.5 pt-2 border-t border-slate-100">
+          <form method="POST" action="/demo/action">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="thread_id" value="{{ thread_id }}">
+            <input type="hidden" name="action" value="accept">
+            <button type="submit" data-loading-text="Confirming cover..." class="px-4 py-2 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition">
+              Candidate Accepts
+            </button>
+          </form>
+          <form method="POST" action="/demo/action">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="thread_id" value="{{ thread_id }}">
+            <input type="hidden" name="action" value="decline">
+            <button type="submit" data-loading-text="Re-proposing next..." class="px-4 py-2 text-xs font-semibold rounded-xl bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition">
+              Candidate Declines
+            </button>
+          </form>
+        </div>
+        {% elif st == "completed" %}
+        <div class="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between text-xs">
+          <span class="font-semibold text-emerald-900">Substitution confirmed and schedule updated.</span>
+          <a href="/today" class="font-semibold text-emerald-700 hover:underline">View Today's Schedule &rarr;</a>
+        </div>
+        {% endif %}
+      </div>
+      {% else %}
+      <!-- Clean Empty State -->
+      <div class="bg-white p-12 rounded-2xl shadow-sm border border-dashed border-slate-300 text-center flex flex-col items-center justify-center h-full min-h-[340px]">
+        <div class="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-4">
+          <i data-lucide="zap" class="w-6 h-6"></i>
+        </div>
+        <h3 class="text-base font-semibold text-slate-900">No Active Workflow Yet</h3>
+        <p class="text-xs text-slate-500 max-w-sm mt-1.5 leading-relaxed">
+          Select a faculty member and click a sample prompt on the left to watch SubstiqAI parse the request, check availability, rank substitutes, and draft the outreach message.
+        </p>
+      </div>
       {% endif %}
     </div>
-
-    {% set candidates = graph_state.get("candidates", []) %}
-    {% set idx = graph_state.get("current_candidate_index", 0) %}
-    {% if idx < candidates|length %}
-      {% set cand = candidates[idx] %}
-      <div class="p-4 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2 text-sm">
-        <div><strong>Proposed Candidate:</strong> {{ cand.name }} ({{ cand.department }})</div>
-        <div class="text-xs text-slate-600"><strong>Ranking:</strong> {{ cand.explanation }}</div>
-        <div class="text-xs text-slate-700 whitespace-pre-line bg-white p-3 rounded-lg border border-slate-200/70">{{ graph_state.get("draft_message", "") }}</div>
-      </div>
-    {% endif %}
-
-    {% if "human_approval" in next_nodes %}
-    <div class="flex flex-wrap gap-2">
-      {% for act, label, cls in [("approve", "Approve & Send", "bg-indigo-600 hover:bg-indigo-700 text-white"), ("switch", "Pick Another", "bg-slate-100 hover:bg-slate-200 text-slate-800"), ("cancel", "Cancel", "bg-rose-50 hover:bg-rose-100 text-rose-700")] %}
-      <form method="POST" action="/demo/action">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="thread_id" value="{{ thread_id }}">
-        <input type="hidden" name="action" value="{{ act }}">
-        <button type="submit" class="px-4 py-2 text-xs font-medium rounded-xl transition {{ cls }}">{{ label }}</button>
-      </form>
-      {% endfor %}
-    </div>
-    {% elif "notify_candidate" in next_nodes %}
-    <div class="flex flex-wrap gap-2">
-      {% for act, label, cls in [("accept", "Candidate Accepts", "bg-emerald-600 hover:bg-emerald-700 text-white"), ("decline", "Candidate Declines", "bg-rose-600 hover:bg-rose-700 text-white")] %}
-      <form method="POST" action="/demo/action">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="thread_id" value="{{ thread_id }}">
-        <input type="hidden" name="action" value="{{ act }}">
-        <button type="submit" class="px-4 py-2 text-xs font-medium rounded-xl transition {{ cls }}">{{ label }}</button>
-      </form>
-      {% endfor %}
-    </div>
-    {% endif %}
   </div>
-  {% endif %}
 </div>
 {% endblock %}

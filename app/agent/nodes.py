@@ -20,19 +20,54 @@ logger = logging.getLogger("substiq.agent.nodes")
 
 async def parse_intent_node(state: SubState, config: RunnableConfig) -> Dict[str, Any]:
     """Node 1: Extract target date, periods, reason, and confidence using LLM/fallback."""
-    now = get_current_time()
-    today = now.date()
-    weekday = now.strftime("%A")
+    if state.get("parsed"):
+        parsed_dict = dict(state["parsed"])
+    else:
+        now = get_current_time()
+        parsed = await parse_intent_with_llm(
+            raw_message=state["raw_message"],
+            current_date=now.date(),
+            current_weekday=now.strftime("%A"),
+        )
+        parsed_dict = parsed.model_dump()
 
-    parsed = await parse_intent_with_llm(
-        raw_message=state["raw_message"],
-        current_date=today,
-        current_weekday=weekday,
-    )
+    # Context-aware check: if date is known but period is missing, inspect teacher's actual schedule for that date
+    if parsed_dict.get("needs_clarification") and parsed_dict.get("target_date") and not parsed_dict.get("periods") and not parsed_dict.get("start_time_hint"):
+        try:
+            target_dt = date.fromisoformat(parsed_dict["target_date"])
+            async with async_session() as session:
+                day_instances = await get_or_create_instances_for_date(session, target_dt)
+                my_slots = [
+                    inst.master_slot
+                    for inst in day_instances
+                    if inst.master_slot.teacher_id == state["requester_id"] and getattr(inst.master_slot, "is_substitutable", True)
+                ]
+                my_slots.sort(key=lambda s: s.period)
+
+                if len(my_slots) == 1:
+                    # Teacher has only 1 class that day -> auto-resolve instead of asking!
+                    parsed_dict["periods"] = [my_slots[0].period]
+                    parsed_dict["needs_clarification"] = False
+                    parsed_dict["clarification_question"] = None
+                elif len(my_slots) > 1:
+                    options = "\n".join(
+                        f"• *Period {s.period}* (`{s.start_time}–{s.end_time}`): {s.subject} ({s.class_name})"
+                        for s in my_slots
+                    )
+                    parsed_dict["clarification_question"] = (
+                        f"You have {len(my_slots)} classes on {target_dt.strftime('%A, %d %b')}:\n\n"
+                        f"{options}\n\nWhich period(s) would you like covered?"
+                    )
+                else:
+                    # 0 classes on that day -> let resolve_instances_node report cleanly
+                    parsed_dict["needs_clarification"] = False
+                    parsed_dict["clarification_question"] = None
+        except Exception:
+            pass
 
     return {
-        "parsed": parsed.model_dump(),
-        "status": "needs_clarification" if parsed.needs_clarification else "intent_parsed",
+        "parsed": parsed_dict,
+        "status": "needs_clarification" if parsed_dict.get("needs_clarification") else "intent_parsed",
     }
 
 
@@ -74,12 +109,38 @@ async def resolve_instances_node(state: SubState, config: RunnableConfig) -> Dic
                 )
             return {"status": "no_instances_found", "affected_instances": []}
 
-        # Filter by periods if specified
+        # Filter by periods or start_time_hint if specified, and exclude non-substitutable slots
         target_periods = set(parsed.get("periods", []))
+        hint_hhmm = None
+        if not target_periods and parsed.get("start_time_hint"):
+            import re as _re
+            m = _re.match(r"^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$", str(parsed["start_time_hint"]).lower())
+            if m:
+                hh = int(m.group(1))
+                mm = int(m.group(2) or 0)
+                ampm = m.group(3)
+                if ampm == "pm" and hh < 12:
+                    hh += 12
+                elif ampm == "am" and hh == 12:
+                    hh = 0
+                elif not ampm and 1 <= hh <= 6:
+                    hh += 12
+                hint_hhmm = f"{hh:02d}:{mm:02d}"
+
         matched = []
+        non_sub_matched = []
         for inst in my_instances:
             slot = inst.master_slot
-            if not target_periods or slot.period in target_periods:
+            period_ok = (not target_periods and not hint_hhmm) or (slot.period in target_periods)
+            if hint_hhmm and slot.start_time == hint_hhmm:
+                period_ok = True
+            elif hint_hhmm and slot.start_time.startswith(hint_hhmm[:2] + ":"):
+                period_ok = True
+
+            if period_ok:
+                if not getattr(slot, "is_substitutable", True):
+                    non_sub_matched.append(slot)
+                    continue
                 matched.append({
                     "instance_id": inst.id,
                     "master_slot_id": slot.id,
@@ -93,11 +154,18 @@ async def resolve_instances_node(state: SubState, config: RunnableConfig) -> Dic
         if not matched:
             chat_id = state.get("requester_chat_id")
             if chat_id:
-                periods_str = ", ".join(str(p) for p in sorted(target_periods))
-                await send_telegram_message(
-                    chat_id,
-                    f"ℹ️ You do not have classes scheduled during Period(s) {periods_str} on {target_date.strftime('%A, %d %B')}.",
-                )
+                if non_sub_matched:
+                    names = ", ".join(sorted({s.subject for s in non_sub_matched}))
+                    await send_telegram_message(
+                        chat_id,
+                        f"🔒 *{names}* is marked as non-substitutable (externally booked / fixed session) and cannot be reassigned.",
+                    )
+                else:
+                    periods_str = ", ".join(str(p) for p in sorted(target_periods))
+                    await send_telegram_message(
+                        chat_id,
+                        f"ℹ️ You do not have classes scheduled during Period(s) {periods_str} on {target_date.strftime('%A, %d %B')}.",
+                    )
             return {"status": "no_instances_found", "affected_instances": []}
 
         return {
@@ -325,6 +393,19 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
             sub.status = "accepted"
             sub.decided_at = datetime.now(timezone.utc)
             inst.status = "substituted"
+
+            # Cancel any older open/pending substitution rows for this same slot so /mystatus stays clean
+            stale_res = await session.execute(
+                select(Substitution).where(
+                    Substitution.schedule_instance_id == inst.id,
+                    Substitution.id != sub.id,
+                    Substitution.status.in_(["pending_approval", "awaiting_candidate"]),
+                )
+            )
+            for stale_sub in stale_res.scalars().all():
+                stale_sub.status = "cancelled"
+                stale_sub.decided_at = datetime.now(timezone.utc)
+
             await session.commit()
 
             # Confirmations
@@ -357,9 +438,18 @@ async def escalate_node(state: SubState, config: RunnableConfig) -> Dict[str, An
     """Node 9: Alert requester and admin when all candidates decline or none are found."""
     chat_id = state.get("requester_chat_id")
     target_slot = state["affected_instances"][0] if state.get("affected_instances") else {}
+    target_date = (state.get("parsed") or {}).get("target_date", "")
+    period_str = f"Period {target_slot.get('period')}" if target_slot.get("period") else "this slot"
+    class_str = f" ({target_slot.get('class_name')} • {target_slot.get('subject')})" if target_slot.get("class_name") else ""
+    date_str = f" on {target_date}" if target_date else ""
+
     if chat_id:
         await send_telegram_message(
             chat_id,
-            f"⚠️ *No Substitute Available*:\nAll eligible faculty candidates are either unavailable or declined to cover Period {target_slot.get('period', '')}. Please contact the college coordinator directly.",
+            f"⚠️ *No Substitute Available*\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"• *Slot:* {period_str}{class_str}{date_str}\n"
+            f"• *Status:* All eligible registered faculty are either scheduled to teach or declined.\n\n"
+            f"Please coordinate directly with your department coordinator, or type /today to review your schedule.",
         )
     return {"status": "escalated"}

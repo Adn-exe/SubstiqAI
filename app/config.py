@@ -1,6 +1,7 @@
 import secrets
-from typing import Optional
+from typing import Any, Optional
 from zoneinfo import ZoneInfo
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _EPHEMERAL_SESSION_SECRET = secrets.token_hex(32)
@@ -27,6 +28,13 @@ class Settings(BaseSettings):
     MAX_UPLOAD_BYTES: int = 5 * 1024 * 1024  # 5 MB
     DEMO_MODE: bool = False
 
+    @field_validator("DEMO_MODE", "ADMIN_APPROVAL_REQUIRED", mode="before")
+    @classmethod
+    def _empty_str_to_false(cls, v: Any) -> Any:
+        if isinstance(v, str) and v.strip() == "":
+            return False
+        return v
+
     @property
     def session_secret(self) -> str:
         return self.SESSION_SECRET or _EPHEMERAL_SESSION_SECRET
@@ -37,6 +45,7 @@ class Settings(BaseSettings):
     # Timezone & Scheduling
     TZ: str = "Asia/Kolkata"
     REMINDER_LEAD_MINUTES: int = 5
+    REMINDER_SNOOZE_MINUTES: int = 10
     CANDIDATE_TIMEOUT_MINUTES: int = 30
 
     # Human-in-the-loop Routing

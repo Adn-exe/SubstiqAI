@@ -3,6 +3,7 @@ from datetime import date, datetime, timezone
 from typing import List, Optional
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Date,
     DateTime,
     ForeignKey,
@@ -26,6 +27,8 @@ class Teacher(Base):
     telegram_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, unique=True, nullable=True, index=True)
     registration_code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     registered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    role: Mapped[str] = mapped_column(String(64), default="Faculty", nullable=False)
+    can_substitute: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     master_slots: Mapped[List["MasterSlot"]] = relationship("MasterSlot", back_populates="teacher", cascade="all, delete-orphan")
     requests: Mapped[List["SubRequest"]] = relationship("SubRequest", back_populates="requester")
@@ -57,6 +60,10 @@ class MasterSlot(Base):
     end_time: Mapped[str] = mapped_column(String(5), nullable=False)    # HH:MM
     class_name: Mapped[str] = mapped_column(String(64), nullable=False)
     subject: Mapped[str] = mapped_column(String(64), nullable=False)
+    subject_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    room: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    slot_type: Mapped[str] = mapped_column(String(32), default="Theory", nullable=False)
+    is_substitutable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     teacher: Mapped["Teacher"] = relationship("Teacher", back_populates="master_slots")
     instances: Mapped[List["ScheduleInstance"]] = relationship("ScheduleInstance", back_populates="master_slot", cascade="all, delete-orphan")
@@ -117,6 +124,8 @@ class ReminderLog(Base):
     schedule_instance_id: Mapped[int] = mapped_column(Integer, ForeignKey("schedule_instances.id", ondelete="CASCADE"), index=True, nullable=False)
     teacher_id: Mapped[int] = mapped_column(Integer, ForeignKey("teachers.id"), index=True, nullable=False)
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    acknowledged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    follow_up_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     instance: Mapped["ScheduleInstance"] = relationship("ScheduleInstance", back_populates="reminder_logs")
     teacher: Mapped["Teacher"] = relationship("Teacher")
