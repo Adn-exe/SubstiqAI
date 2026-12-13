@@ -37,7 +37,15 @@ def create_bot_application() -> Optional[Application]:
         logger.warning("TELEGRAM_BOT_TOKEN is not set. Bot will run in mock/local simulation mode.")
         return None
 
-    app = ApplicationBuilder().token(settings.TELEGRAM_BOT_TOKEN).build()
+    app = (
+        ApplicationBuilder()
+        .token(settings.TELEGRAM_BOT_TOKEN)
+        .connect_timeout(15.0)
+        .read_timeout(15.0)
+        .write_timeout(15.0)
+        .pool_timeout(10.0)
+        .build()
+    )
 
     app.add_handler(CommandHandler("recovery", recovery_command))
     app.add_handler(CommandHandler("start", start_command))
@@ -63,9 +71,8 @@ async def start_bot_background() -> None:
         return
 
     logger.info("Initializing and starting Telegram bot in polling mode...")
-    await bot_app.initialize()
-    set_bot_instance(bot_app.bot)
     try:
+<<<<<<< Updated upstream
         await bot_app.bot.set_my_commands([
             BotCommand("nextclass", "Your next upcoming class & countdown"),
             BotCommand("today", "Today's full timetable"),
@@ -78,11 +85,30 @@ async def start_bot_background() -> None:
             BotCommand("help", "Show all commands & examples"),
             BotCommand("start", "Connect or view quick commands"),
         ])
+=======
+        await bot_app.initialize()
+        set_bot_instance(bot_app.bot)
+        try:
+            await bot_app.bot.set_my_commands([
+                BotCommand("nextclass", "Your next upcoming class & countdown"),
+                BotCommand("today", "Today's full timetable"),
+                BotCommand("tomorrow", "Tomorrow's full timetable"),
+                BotCommand("free", "Your free periods today"),
+                BotCommand("mycovers", "Upcoming confirmed substitutions"),
+                BotCommand("mystatus", "Recent request statuses"),
+                BotCommand("cancel", "Cancel an active request"),
+                BotCommand("help", "Show all commands & examples"),
+                BotCommand("start", "Connect or view quick commands"),
+            ])
+        except Exception as e:
+            logger.warning(f"Could not set Telegram bot commands menu: {e}")
+        await bot_app.start()
+        await bot_app.updater.start_polling(drop_pending_updates=False)
+        logger.info("Telegram bot polling started successfully.")
+>>>>>>> Stashed changes
     except Exception as e:
-        logger.warning(f"Could not set Telegram bot commands menu: {e}")
-    await bot_app.start()
-    await bot_app.updater.start_polling(drop_pending_updates=False)
-    logger.info("Telegram bot polling started successfully.")
+        logger.error(f"Telegram bot startup failed ({e}). Continuing in web/demo mode without live polling.")
+        bot_app = None
 
 
 async def stop_bot_background() -> None:
