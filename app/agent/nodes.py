@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from app.agent.llm import draft_message_with_llm, parse_intent_with_llm
 from app.agent.state import SubState
-from app.bot.sender import send_telegram_message
+from app.bot.sender import current_chat_id, send_teacher_message, send_telegram_message
 from app.db.models import ScheduleInstance, Substitution, Teacher
 from app.db.session import async_session
 from app.services.availability import find_available_candidates_for_slot
@@ -74,7 +74,7 @@ async def parse_intent_node(state: SubState, config: RunnableConfig) -> Dict[str
 async def ask_clarification_node(state: SubState, config: RunnableConfig) -> Dict[str, Any]:
     """Node 2: Send clarification question to requester."""
     q = state["parsed"].get("clarification_question") or "Could you clarify which period and date you need covered?"
-    chat_id = state.get("requester_chat_id")
+    chat_id = await current_chat_id(state["requester_id"])
     if chat_id:
         await send_telegram_message(chat_id, f"🤔 {q}")
 
@@ -101,7 +101,7 @@ async def resolve_instances_node(state: SubState, config: RunnableConfig) -> Dic
         my_instances = [inst for inst in instances if inst.master_slot.teacher_id == requester_id]
 
         if not my_instances:
-            chat_id = state.get("requester_chat_id")
+            chat_id = await current_chat_id(state["requester_id"])
             if chat_id:
                 await send_telegram_message(
                     chat_id,
@@ -152,7 +152,7 @@ async def resolve_instances_node(state: SubState, config: RunnableConfig) -> Dic
                 })
 
         if not matched:
-            chat_id = state.get("requester_chat_id")
+            chat_id = await current_chat_id(state["requester_id"])
             if chat_id:
                 if non_sub_matched:
                     names = ", ".join(sorted({s.subject for s in non_sub_matched}))
@@ -380,11 +380,10 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
                 sub.status = "declined"
                 sub.decided_at = datetime.now(timezone.utc)
                 await session.commit()
-                if candidate.get("chat_id"):
-                    await send_telegram_message(
-                        candidate["chat_id"],
-                        "⚠️ This slot is no longer available or conflicts with another confirmed period on your schedule.",
-                    )
+                await send_teacher_message(
+                    candidate["teacher_id"],
+                    "⚠️ This slot is no longer available or conflicts with another confirmed period on your schedule.",
+                )
                 return {
                     "current_candidate_index": curr_idx + 1,
                     "status": "candidate_declined",
@@ -409,16 +408,14 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
             await session.commit()
 
             # Confirmations
-            if state.get("requester_chat_id"):
-                await send_telegram_message(
-                    state["requester_chat_id"],
-                    f"✅ *Cover Confirmed!*\n\n*{candidate['name']}* has accepted to cover your class ({target_slot['class_name']} {target_slot['subject']}). Your timetable and reminders have been updated.",
-                )
-            if candidate.get("chat_id"):
-                await send_telegram_message(
-                    candidate["chat_id"],
-                    f"✅ *Cover Confirmed!*\n\nYou are confirmed to cover *{target_slot['class_name']} {target_slot['subject']}* for *{state['requester_name']}*. You will receive a reminder 5 minutes before class.",
-                )
+            await send_teacher_message(
+                state["requester_id"],
+                f"✅ *Cover Confirmed!*\n\n*{candidate['name']}* has accepted to cover your class ({target_slot['class_name']} {target_slot['subject']}). Your timetable and reminders have been updated.",
+            )
+            await send_teacher_message(
+                candidate["teacher_id"],
+                f"✅ *Cover Confirmed!*\n\nYou are confirmed to cover *{target_slot['class_name']} {target_slot['subject']}* for *{state['requester_name']}*. You will receive a reminder 5 minutes before class.",
+            )
 
             return {"status": "completed"}
         else:
@@ -436,7 +433,7 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
 
 async def escalate_node(state: SubState, config: RunnableConfig) -> Dict[str, Any]:
     """Node 9: Alert requester and admin when all candidates decline or none are found."""
-    chat_id = state.get("requester_chat_id")
+    chat_id = await current_chat_id(state["requester_id"])
     target_slot = state["affected_instances"][0] if state.get("affected_instances") else {}
     target_date = (state.get("parsed") or {}).get("target_date", "")
     period_str = f"Period {target_slot.get('period')}" if target_slot.get("period") else "this slot"

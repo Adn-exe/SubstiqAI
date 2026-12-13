@@ -57,6 +57,7 @@ async def init_db() -> None:
         await conn.run_sync(Base.metadata.create_all)
         # Lightweight additive migrations for existing SQLite databases
         migrations = [
+            ("teachers", "recovery_password_hash", "ALTER TABLE teachers ADD COLUMN recovery_password_hash VARCHAR(64)"),
             ("teachers", "role", "ALTER TABLE teachers ADD COLUMN role VARCHAR(64) NOT NULL DEFAULT 'Faculty'"),
             ("teachers", "can_substitute", "ALTER TABLE teachers ADD COLUMN can_substitute BOOLEAN NOT NULL DEFAULT 1"),
             ("master_slots", "subject_code", "ALTER TABLE master_slots ADD COLUMN subject_code VARCHAR(32)"),

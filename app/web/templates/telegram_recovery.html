@@ -1,0 +1,22 @@
+﻿{% extends "base.html" %}
+{% block title %}Change Telegram account | SubstiqAI{% endblock %}
+{% block content %}
+<div class="max-w-md mx-auto mt-12 space-y-4 rounded-2xl border bg-white p-8 shadow-sm">
+  {% if link %}
+  <h1 class="text-xl font-bold">Telegram account disconnected</h1>
+  <p>Switch to your new account in Telegram, then open this link and press Start. Keep the link private until you use it.</p>
+  <a href="{{ link }}" class="inline-block rounded-lg bg-indigo-600 px-4 py-2 text-white">Link new Telegram account</a>
+  {% else %}
+  <h1 class="text-xl font-bold">Change Telegram account</h1>
+  <p>Enter your faculty code and recovery password to disconnect your current account and receive a fresh registration link.</p>
+  <p class="text-sm text-slate-600">Get your password with /recovery in your private bot chat. If you have lost access, ask your coordinator to reset the connection.</p>
+  {% if error %}<p role="alert" class="text-rose-700">{{ error }}</p>{% endif %}
+  <form method="post" class="space-y-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="block">Faculty code<input name="teacher_code" autocomplete="username" required class="block w-full border rounded-lg px-3 py-2"></label>
+    <label class="block">Recovery password<input name="password" type="password" autocomplete="current-password" required class="block w-full border rounded-lg px-3 py-2"></label>
+    <button class="rounded-lg bg-indigo-600 text-white px-4 py-2">Disconnect and get new link</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

@@ -13,11 +13,11 @@ from sqlalchemy import select
 from app.agent.graph import get_graph
 from app.agent.llm import deterministic_intent_fallback, parse_intent_with_llm
 from app.agent.state import SubState
-from app.bot.handlers import free_command, mystatus_command, nextclass_command
-from app.bot.messages import format_commands_overview, format_schedule_message, format_welcome_message
+from app.bot.handlers import free_command, mystatus_command, nextclass_command, register_chat
+from app.bot.messages import format_commands_overview, format_schedule_message
 from app.db.models import ReminderLog, ScheduleInstance, SubRequest, Teacher
 from app.db.session import async_session
-from app.bot.sender import escape_markdown, send_telegram_message
+from app.bot.sender import current_chat_id, escape_markdown, send_teacher_message, send_telegram_message
 from app.services.schedule import get_current_time, get_teacher_schedule_for_date
 
 logger = logging.getLogger("substiq.bot.callbacks")
@@ -99,38 +99,16 @@ async def handle_agent_free_text_request(update: Update, context: ContextTypes.D
 
         if not teacher:
             # Support pasting a t.me/...?start=CODE link or typing the registration code directly
-            code_match = re.search(r"(?:[?&]start=|/start\s+)([A-Za-z0-9]{6,16})", raw_text)
-            if not code_match and re.fullmatch(r"[A-Za-z0-9]{6,16}", raw_text):
-                code_match = re.fullmatch(r"([A-Za-z0-9]{6,16})", raw_text)
+            code_match = re.search(r"(?:[?&]start=|/start\s+)([A-Za-z0-9]{6,64})", raw_text)
+            if not code_match and re.fullmatch(r"[A-Za-z0-9]{6,64}", raw_text):
+                code_match = re.fullmatch(r"([A-Za-z0-9]{6,64})", raw_text)
 
             if code_match:
-                reg_code = code_match.group(1).upper()
-                reg_teacher = (
-                    await session.execute(select(Teacher).where(Teacher.registration_code == reg_code))
-                ).scalars().first()
-                if not reg_teacher:
-                    await update.message.reply_text(
-                        "❌ *Invalid registration code.*\nPlease check the code on the admin dashboard and try again.",
-                        parse_mode=ParseMode.MARKDOWN,
-                    )
-                    return
-                if reg_teacher.telegram_chat_id and reg_teacher.telegram_chat_id != chat_id:
-                    await update.message.reply_text(
-                        "⚠️ *Registration Conflict:* This code is already linked to another Telegram account.",
-                        parse_mode=ParseMode.MARKDOWN,
-                    )
-                    return
-                reg_teacher.telegram_chat_id = chat_id
-                reg_teacher.registered_at = datetime.now(timezone.utc)
-                await session.commit()
-                await update.message.reply_text(
-                    format_welcome_message(reg_teacher),
-                    parse_mode=ParseMode.MARKDOWN,
-                )
+                await register_chat(update, session, code_match.group(1).upper())
                 return
 
             await update.message.reply_text(
-                "⚠️ You are not registered yet. Please click your registration link, or paste your link / 8-character code directly here.",
+                "⚠️ You are not registered yet. Please click your registration link, or paste your link / registration code directly here.",
             )
             return
 
@@ -385,15 +363,15 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
     # Authorization checks
     if kind == "appr":
-        if tapper_chat_id != curr_state.get("requester_chat_id"):
+        if not tapper_chat_id or tapper_chat_id != await current_chat_id(curr_state.get("requester_id")):
             logger.warning(f"Unauthorized approval tap from chat {tapper_chat_id} for thread {thread_id}")
             await query.answer("⛔ You are not authorized to act on this request.", show_alert=True)
             return
     elif kind == "cand":
         curr_idx = curr_state.get("current_candidate_index", 0)
         candidates = curr_state.get("candidates", [])
-        expected_chat_id = candidates[curr_idx].get("chat_id") if curr_idx < len(candidates) else None
-        if tapper_chat_id != expected_chat_id:
+        expected_chat_id = await current_chat_id(candidates[curr_idx]["teacher_id"]) if 0 <= curr_idx < len(candidates) else None
+        if not tapper_chat_id or tapper_chat_id != expected_chat_id:
             logger.warning(f"Unauthorized candidate tap from chat {tapper_chat_id} for thread {thread_id}")
             await query.answer("⛔ This substitution request is assigned to another faculty member.", show_alert=True)
             return
@@ -414,7 +392,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             curr_idx = new_state.get("current_candidate_index", 0)
             candidate = new_state["candidates"][curr_idx]
 
-            cand_chat_id = candidate.get("chat_id")
+            cand_chat_id = await current_chat_id(candidate["teacher_id"])
             if cand_chat_id:
                 slot = new_state["affected_instances"][0]
                 cand_msg = (
@@ -469,8 +447,8 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             card = _build_approval_card(new_state, thread_id, title="📋 *Alternative Candidate*")
             if card:
                 card_text, reply_markup = card
-                await send_telegram_message(
-                    chat_id=new_state["requester_chat_id"],
+                await send_teacher_message(
+                    teacher_id=new_state["requester_id"],
                     text=card_text,
                     reply_markup=reply_markup,
                 )
@@ -481,8 +459,8 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                         db_req.state = "escalated"
                         await session.commit()
                 slot = new_state["affected_instances"][0] if new_state.get("affected_instances") else {}
-                await send_telegram_message(
-                    chat_id=new_state.get("requester_chat_id", tapper_chat_id),
+                await send_teacher_message(
+                    teacher_id=new_state["requester_id"],
                     text=(
                         f"⚠️ *No Other Eligible Faculty Available*\n\n"
                         f"All remaining free registered faculty have been reviewed for *Period {slot.get('period', '')}* "
@@ -516,10 +494,10 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                     thread_id,
                     title="⚠️ *Previous Candidate Had a Conflict — Next Candidate Proposed*",
                 )
-                if card and new_state.get("requester_chat_id"):
+                if card:
                     card_text, reply_markup = card
-                    await send_telegram_message(
-                        chat_id=new_state["requester_chat_id"],
+                    await send_teacher_message(
+                        teacher_id=new_state["requester_id"],
                         text=card_text,
                         reply_markup=reply_markup,
                     )
@@ -539,10 +517,10 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
                     thread_id,
                     title="🔄 *Candidate Declined — Next Candidate Proposed*",
                 )
-                if card and new_state.get("requester_chat_id"):
+                if card:
                     card_text, reply_markup = card
-                    await send_telegram_message(
-                        chat_id=new_state["requester_chat_id"],
+                    await send_teacher_message(
+                        teacher_id=new_state["requester_id"],
                         text=card_text,
                         reply_markup=reply_markup,
                     )

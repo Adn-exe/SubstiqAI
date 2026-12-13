@@ -4,6 +4,11 @@
 
 {% block content %}
 <div class="space-y-6">
+  {% if request.query_params.get('notice') == 'delivery-unconfirmed' %}
+  <p role="status" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+    The account was disconnected. Telegram could not confirm delivery of the notice to the teacher.
+  </p>
+  {% endif %}
 
   <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
     <div>
@@ -31,7 +36,7 @@
             <th class="py-3.5 px-5">Dept</th>
             <th class="py-3.5 px-5">Subjects</th>
             <th class="py-3.5 px-5">Status</th>
-            <th class="py-3.5 px-5 text-right">Registration Link</th>
+            <th class="py-3.5 px-5 text-right">Telegram account</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
@@ -70,6 +75,20 @@
               {% endif %}
             </td>
             <td class="py-3.5 px-5 text-right">
+              {% if t.is_registered %}
+              <details>
+                <summary class="cursor-pointer text-sm font-medium text-rose-700">Disconnect</summary>
+                <form method="post" action="/teachers/{{ t.id }}/disconnect" class="mt-2 space-y-2">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="current_code" value="{{ t.registration_code }}">
+                  <p class="text-xs text-slate-600">Disconnect {{ t.name }} and issue a fresh link.</p>
+                  <label class="block text-xs">Coordinator password
+                    <input type="password" name="password" required autocomplete="current-password" class="border rounded px-2 py-1">
+                  </label>
+                  <button class="rounded bg-rose-700 px-3 py-1 text-white">Confirm disconnect</button>
+                </form>
+              </details>
+              {% else %}
               <div class="inline-flex items-center gap-2">
                 <code class="text-xs text-slate-500 bg-slate-50 px-2 py-1 rounded-md border border-slate-200/80">{{ t.registration_code }}</code>
                 <button id="btn-{{ t.teacher_code }}"
@@ -84,6 +103,7 @@
                   Open <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
                 </a>
               </div>
+              {% endif %}
             </td>
           </tr>
           {% else %}

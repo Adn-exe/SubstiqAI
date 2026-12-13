@@ -9,10 +9,11 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response as FastAPIResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.bot.sender import send_disconnect_notice
 from app.config import settings
 from app.db.models import MasterSlot, ScheduleInstance, Substitution, Teacher
 from app.db.session import get_db
@@ -347,7 +348,8 @@ async def teachers_page(
     res = await db.execute(select(Teacher).order_by(Teacher.id))
     teachers = res.scalars().all()
 
-    return templates.TemplateResponse(
+    csrf = generate_csrf_token()
+    response = templates.TemplateResponse(
         request=request,
         name="teachers.html",
         context={
@@ -355,9 +357,91 @@ async def teachers_page(
             "active_tab": "teachers",
             "demo_mode": settings.DEMO_MODE,
             "teachers": teachers,
+            "csrf_token": csrf,
             "bot_username": settings.TELEGRAM_BOT_USERNAME,
         },
     )
+    _set_csrf_cookie(response, request, csrf)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def _disconnect(db: AsyncSession, teacher_id: int, current_code: str, *conditions) -> Optional[str]:
+    new_code = secrets.token_hex(16).upper()
+    result = await db.execute(
+        update(Teacher).where(
+            Teacher.id == teacher_id, Teacher.registration_code == current_code,
+            Teacher.telegram_chat_id.is_not(None), *conditions,
+        ).values(telegram_chat_id=None, registered_at=None, recovery_password_hash=None, registration_code=new_code)
+    )
+    await db.commit()
+    return new_code if result.rowcount else None
+
+
+@router.post("/teachers/{teacher_id}/disconnect")
+async def disconnect_teacher(
+    request: Request, teacher_id: int, password: str = Form(...), current_code: str = Form(...),
+    csrf_token: str = Form(""), csrf_cookie: Optional[str] = Cookie(None, alias=CSRF_COOKIE_NAME),
+    authenticated: bool = Depends(is_authenticated), db: AsyncSession = Depends(get_db),
+):
+    if not authenticated:
+        return RedirectResponse("/login", status_code=303)
+    if not verify_csrf_token(csrf_cookie, csrf_token):
+        raise HTTPException(403, "Invalid form session. Reload the Teachers page and try again.")
+    client_ip = request.client.host if request.client else "unknown"
+    if _is_rate_limited(client_ip):
+        raise HTTPException(429, "Too many password attempts. Try again in a minute.")
+    if not secrets.compare_digest(password.encode(), settings.ADMIN_PASSWORD.encode()):
+        _record_failed_login(client_ip)
+        raise HTTPException(403, "Incorrect coordinator password.")
+    # Serialize account changes so a retried form cannot notify a stale or newly linked chat.
+    await db.execute(text("BEGIN IMMEDIATE"))
+    chat_id = await db.scalar(select(Teacher.telegram_chat_id).where(
+        Teacher.id == teacher_id, Teacher.registration_code == current_code,
+    ))
+    if chat_id is None:
+        raise HTTPException(409, "This connection has changed. Reload the Teachers page.")
+    notified = await send_disconnect_notice(chat_id)
+    await _disconnect(db, teacher_id, current_code)
+    destination = "/teachers" if notified else "/teachers?notice=delivery-unconfirmed"
+    return RedirectResponse(destination, status_code=303)
+
+
+def _recovery_page(request: Request, *, error=None, link=None, status_code=200):
+    csrf = generate_csrf_token()
+    response = templates.TemplateResponse(
+        request=request, name="telegram_recovery.html",
+        context={"csrf_token": csrf, "error": error, "link": link}, status_code=status_code,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+    _set_csrf_cookie(response, request, csrf)
+    return response
+
+
+@router.get("/telegram/recovery", response_class=HTMLResponse)
+async def telegram_recovery_page(request: Request):
+    return _recovery_page(request)
+
+
+@router.post("/telegram/recovery", response_class=HTMLResponse)
+async def recover_telegram(
+    request: Request, teacher_code: str = Form(...), password: str = Form(...),
+    csrf_token: str = Form(""), csrf_cookie: Optional[str] = Cookie(None, alias=CSRF_COOKIE_NAME),
+    db: AsyncSession = Depends(get_db),
+):
+    if not verify_csrf_token(csrf_cookie, csrf_token):
+        return _recovery_page(request, error="Your form expired. Please try again.", status_code=403)
+    client_ip = request.client.host if request.client else "unknown"
+    if _is_rate_limited(client_ip):
+        return _recovery_page(request, error="Too many attempts. Try again in a minute.", status_code=429)
+    teacher = await db.scalar(select(Teacher).where(Teacher.teacher_code == teacher_code.strip()))
+    digest = hashlib.sha256(password.encode()).hexdigest()
+    if teacher and teacher.recovery_password_hash and secrets.compare_digest(digest, teacher.recovery_password_hash):
+        code = await _disconnect(db, teacher.id, teacher.registration_code, Teacher.recovery_password_hash == digest)
+        if code:
+            return _recovery_page(request, link=f"https://t.me/{settings.TELEGRAM_BOT_USERNAME}?start={code}")
+    _record_failed_login(client_ip)
+    return _recovery_page(request, error="Check your faculty code and recovery password.", status_code=403)
 
 
 @router.get("/today", response_class=HTMLResponse)

@@ -20,6 +20,7 @@ from app.bot.handlers import (
     mystatus_command,
     nextclass_command,
     start_command,
+    recovery_command,
     today_command,
     tomorrow_command,
 )
@@ -38,6 +39,7 @@ def create_bot_application() -> Optional[Application]:
 
     app = ApplicationBuilder().token(settings.TELEGRAM_BOT_TOKEN).build()
 
+    app.add_handler(CommandHandler("recovery", recovery_command))
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("nextclass", nextclass_command))
     app.add_handler(CommandHandler("today", today_command))
@@ -72,6 +74,7 @@ async def start_bot_background() -> None:
             BotCommand("mycovers", "Upcoming confirmed substitutions"),
             BotCommand("mystatus", "Recent request statuses"),
             BotCommand("cancel", "Cancel an active request"),
+            BotCommand("recovery", "Get a password to change Telegram accounts"),
             BotCommand("help", "Show all commands & examples"),
             BotCommand("start", "Connect or view quick commands"),
         ])

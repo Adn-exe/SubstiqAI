@@ -26,6 +26,7 @@ class Teacher(Base):
     subjects_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     telegram_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, unique=True, nullable=True, index=True)
     registration_code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    recovery_password_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     registered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     role: Mapped[str] = mapped_column(String(64), default="Faculty", nullable=False)
     can_substitute: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

@@ -1,9 +1,12 @@
+import hashlib
 import logging
+import secrets
 from datetime import datetime, timedelta, timezone
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
-from sqlalchemy import select
+from sqlalchemy import select, update as sql_update
+from sqlalchemy.exc import IntegrityError
 
 from app.db.models import Substitution, Teacher
 from app.db.session import async_session
@@ -28,6 +31,56 @@ from app.bot.messages import (
 logger = logging.getLogger("substiq.bot")
 
 
+async def register_chat(update, session, code: str) -> None:
+    chat = update.effective_chat
+    if chat.type != "private":
+        await update.message.reply_text("Open the registration link in a private chat with this bot.")
+        return
+    try:
+        teacher = await session.scalar(
+            sql_update(Teacher)
+            .where(Teacher.registration_code == code, Teacher.telegram_chat_id.is_(None))
+            .values(telegram_chat_id=chat.id, registered_at=datetime.now(timezone.utc))
+            .returning(Teacher)
+        )
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        await update.message.reply_text("This Telegram account is already linked to another teacher.")
+        return
+    if teacher is None:
+        teacher = await session.scalar(select(Teacher).where(
+            Teacher.registration_code == code, Teacher.telegram_chat_id == chat.id
+        ))
+    if teacher is None:
+        await update.message.reply_text("This registration link is invalid or already claimed. Ask your coordinator for help.")
+        return
+    await update.message.reply_text(format_welcome_message(teacher), parse_mode=ParseMode.MARKDOWN)
+
+
+async def recovery_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type != "private":
+        return
+    password = secrets.token_urlsafe(18)
+    async with async_session() as session:
+        code = await session.scalar(
+            sql_update(Teacher).where(Teacher.telegram_chat_id == chat.id)
+            .values(recovery_password_hash=hashlib.sha256(password.encode()).hexdigest())
+            .returning(Teacher.teacher_code)
+        )
+        await session.commit()
+    if code is None:
+        await update.message.reply_text("Link your Telegram account first using your registration link.")
+        return
+    await update.message.reply_text(
+        f"Faculty code: {code}\nRecovery password: {password}\n\n"
+        "Save this password somewhere private. To change accounts, select Change Telegram account "
+        "on the SubstiqAI sign-in page. Running /recovery again replaces this password.",
+        protect_content=True,
+    )
+
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_chat:
         return
@@ -37,37 +90,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     async with async_session() as session:
         if code:
-            # Look up teacher by registration code
-            res = await session.execute(
-                select(Teacher).where(Teacher.registration_code == code)
-            )
-            teacher = res.scalars().first()
-
-            if not teacher:
-                await update.message.reply_text(
-                    "❌ *Invalid registration code*.\nPlease check with your college coordinator or verify the link provided on the admin dashboard.",
-                    parse_mode=ParseMode.MARKDOWN,
-                )
-                return
-
-            # Check if code is already claimed by another chat
-            if teacher.telegram_chat_id and teacher.telegram_chat_id != chat_id:
-                await update.message.reply_text(
-                    "⚠️ *Registration Conflict*:\nThis code has already been registered to another Telegram account. If you believe this is an error, please contact your coordinator.",
-                    parse_mode=ParseMode.MARKDOWN,
-                )
-                return
-
-            # Bind chat_id
-            teacher.telegram_chat_id = chat_id
-            teacher.registered_at = datetime.now(timezone.utc)
-            await session.commit()
-
-            logger.info(f"Registered teacher {teacher.name} ({teacher.teacher_code}) with chat_id {chat_id}")
-            await update.message.reply_text(
-                format_welcome_message(teacher),
-                parse_mode=ParseMode.MARKDOWN,
-            )
+            await register_chat(update, session, code)
             return
 
         # No code provided - check if already registered

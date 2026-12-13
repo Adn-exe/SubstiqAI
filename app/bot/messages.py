@@ -13,6 +13,7 @@ def format_commands_overview() -> str:
         "• /mycovers — Confirmed substitutions\n"
         "• /mystatus — Recent request statuses\n"
         "• /cancel — Cancel an active request\n"
+        "/recovery - Save a password to change Telegram accounts\n"
         "• /help — Commands & examples\n\n"
         "💬 *Or message me in plain English:*\n"
         "• _\"I'm sick tomorrow period 2\"_\n"
