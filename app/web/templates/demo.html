@@ -167,14 +167,15 @@
         {% endif %}
 
         <!-- Matched Slot -->
-        {% if affected %}
-        {% set slot = affected[0] %}
+        {% set inst_idx = graph_state.get("current_instance_index", 0) %}
+        {% if affected and inst_idx < affected|length %}
+        {% set slot = affected[inst_idx] %}
         <div class="p-3.5 bg-indigo-50/60 border border-indigo-200/70 rounded-xl flex items-center justify-between text-xs">
           <div>
             <span class="font-semibold text-indigo-900">Period {{ slot.period }} ({{ slot.start_time }}–{{ slot.end_time }})</span>
             <span class="text-indigo-700 ml-2">{{ slot.class_name }} &bull; {{ slot.subject }}</span>
           </div>
-          <span class="font-mono text-indigo-600">Slot #{{ slot.instance_id }}</span>
+          <span class="font-mono text-indigo-600">{% if affected|length > 1 %}Class {{ inst_idx + 1 }}/{{ affected|length }} &bull; {% endif %}Slot #{{ slot.instance_id }}</span>
         </div>
         {% endif %}
 

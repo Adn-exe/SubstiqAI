@@ -55,14 +55,23 @@ def route_after_approval(state: SubState) -> Literal["notify_candidate", "draft_
     return "__end__"
 
 
-def route_after_finalize(state: SubState) -> Literal["__end__", "draft_message", "escalate"]:
-    if state.get("status") == "completed":
+def route_after_finalize(state: SubState) -> Literal["__end__", "find_candidates", "draft_message", "escalate"]:
+    status = state.get("status")
+    if status == "next_instance":
+        return "find_candidates"
+    if status == "completed":
         return "__end__"
     curr_idx = state.get("current_candidate_index", 0)
     candidates = state.get("candidates", [])
     if curr_idx < len(candidates):
         return "draft_message"
     return "escalate"
+
+
+def route_after_escalate(state: SubState) -> Literal["find_candidates", "__end__"]:
+    if state.get("status") == "next_instance":
+        return "find_candidates"
+    return "__end__"
 
 
 def _build_graph_builder() -> StateGraph:
@@ -89,7 +98,7 @@ def _build_graph_builder() -> StateGraph:
     builder.add_conditional_edges("human_approval", route_after_approval)
     builder.add_edge("notify_candidate", "finalize")
     builder.add_conditional_edges("finalize", route_after_finalize)
-    builder.add_edge("escalate", END)
+    builder.add_conditional_edges("escalate", route_after_escalate)
 
     return builder
 

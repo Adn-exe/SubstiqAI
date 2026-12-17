@@ -18,7 +18,11 @@ from app.bot.messages import format_commands_overview, format_schedule_message
 from app.db.models import ReminderLog, ScheduleInstance, SubRequest, Teacher
 from app.db.session import async_session
 from app.bot.sender import current_chat_id, escape_markdown, send_teacher_message, send_telegram_message
-from app.services.schedule import get_current_time, get_teacher_schedule_for_date
+from app.services.schedule import (
+    get_current_time,
+    get_or_create_instances_for_date,
+    get_teacher_schedule_for_date,
+)
 
 logger = logging.getLogger("substiq.bot.callbacks")
 
@@ -53,17 +57,19 @@ def _build_approval_card(
     title: str = "📋 *Proposed Substitution for Approval*",
 ) -> Optional[Tuple[str, InlineKeyboardMarkup]]:
     curr_idx = curr_state.get("current_candidate_index", 0)
+    curr_inst_idx = curr_state.get("current_instance_index", 0)
     candidates = curr_state.get("candidates", [])
     affected = curr_state.get("affected_instances", [])
-    if curr_idx >= len(candidates) or not affected:
+    if curr_idx >= len(candidates) or curr_inst_idx >= len(affected):
         return None
 
     candidate = candidates[curr_idx]
     alternates = [escape_markdown(c["name"]) for c in candidates[curr_idx + 1 : curr_idx + 3]]
-    slot = affected[0]
+    slot = affected[curr_inst_idx]
+    progress = f" *(Class {curr_inst_idx + 1} of {len(affected)})*" if len(affected) > 1 else ""
 
     card_text = (
-        f"{title}\n\n"
+        f"{title}{progress}\n\n"
         f"🎯 *Period {slot['period']}*  `{slot['start_time']} – {slot['end_time']}`\n"
         f"   {escape_markdown(slot['subject'])} • {escape_markdown(slot['class_name'])}\n\n"
         f"👤 *Candidate:* *{escape_markdown(candidate['name'])}* ({escape_markdown(candidate['department'])})\n"
@@ -215,7 +221,92 @@ async def handle_agent_free_text_request(update: Update, context: ContextTypes.D
         if prev_req:
             effective_text = f"{prev_req.raw_message}. {raw_text}"[:500]
             prev_req.state = "superseded"
+            await session.commit()
 
+    # Check if this substitution request targets multiple classes (e.g. full-day leave or "period 1 and 2")
+    multi_slots = []
+    if not prev_req and quick_intent.intent_type == "substitution_request" and quick_intent.target_date and not quick_intent.needs_clarification:
+        try:
+            t_dt = date.fromisoformat(quick_intent.target_date)
+            async with async_session() as session:
+                day_instances = await get_or_create_instances_for_date(session, t_dt)
+                req_periods = set(quick_intent.periods or [])
+                multi_slots = [
+                    inst.master_slot
+                    for inst in day_instances
+                    if inst.master_slot.teacher_id == teacher.id
+                    and getattr(inst.master_slot, "is_substitutable", True)
+                    and (not req_periods or inst.master_slot.period in req_periods)
+                ]
+                multi_slots.sort(key=lambda s: (s.period, s.start_time))
+        except Exception:
+            multi_slots = []
+
+    if len(multi_slots) > 1:
+        status_msg = await update.message.reply_text(
+            f"⏳ *SubstiqAI Coordinator*\n"
+            f"_Found {len(multi_slots)} classes on {date.fromisoformat(quick_intent.target_date).strftime('%A, %d %b')} — preparing proposals for each..._",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        graph = await get_graph()
+        base_parsed = quick_intent.model_dump()
+        for idx, slot_obj in enumerate(multi_slots, start=1):
+            slot_thread_id = str(uuid.uuid4())
+            slot_parsed = dict(base_parsed)
+            slot_parsed["periods"] = [slot_obj.period]
+            slot_parsed["is_full_day"] = False
+
+            async with async_session() as session:
+                sr = SubRequest(
+                    requester_teacher_id=teacher.id,
+                    raw_message=f"{effective_text} (Period {slot_obj.period})",
+                    parsed_json=json.dumps(slot_parsed),
+                    thread_id=slot_thread_id,
+                    state="active",
+                )
+                session.add(sr)
+                await session.commit()
+                sr_id = sr.id
+
+            slot_state: SubState = {
+                "requester_id": teacher.id,
+                "requester_name": teacher.name,
+                "requester_chat_id": chat_id,
+                "raw_message": effective_text,
+                "parsed": slot_parsed,
+                "current_candidate_index": 0,
+                "status": "started",
+            }
+            cfg = {"configurable": {"thread_id": slot_thread_id}}
+            await graph.ainvoke(slot_state, config=cfg)
+            snap = await graph.aget_state(cfg)
+            async with async_session() as session:
+                db_req = (await session.execute(select(SubRequest).where(SubRequest.id == sr_id))).scalar_one_or_none()
+                if db_req:
+                    db_req.state = snap.values.get("status", "active")
+                    await session.commit()
+
+            if "human_approval" in snap.next or snap.tasks:
+                card = _build_approval_card(
+                    snap.values,
+                    slot_thread_id,
+                    title=f"📋 *Proposed Substitution (Class {idx} of {len(multi_slots)})*",
+                )
+                if card:
+                    card_text, reply_markup = card
+                    await send_telegram_message(chat_id=chat_id, text=card_text, reply_markup=reply_markup)
+
+        try:
+            await status_msg.edit_text(
+                f"📅 *Found {len(multi_slots)} classes on {date.fromisoformat(quick_intent.target_date).strftime('%A, %d %b %Y')}*\n"
+                f"Review and approve each class proposal below:",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+        except Exception:
+            pass
+        return
+
+    async with async_session() as session:
         thread_id = str(uuid.uuid4())
         sub_req = SubRequest(
             requester_teacher_id=teacher.id,
@@ -394,7 +485,8 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
             cand_chat_id = await current_chat_id(candidate["teacher_id"])
             if cand_chat_id:
-                slot = new_state["affected_instances"][0]
+                curr_inst_idx = new_state.get("current_instance_index", 0)
+                slot = new_state["affected_instances"][curr_inst_idx]
                 cand_msg = (
                     f"📩 *Substitution Request from {escape_markdown(new_state['requester_name'])}*\n\n"
                     f"{escape_markdown(new_state.get('draft_message', ''))}\n\n"
@@ -485,14 +577,20 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
             )
             await graph.ainvoke(Command(resume={"decision": "accept"}), config=config)
 
-            # If candidate became busy right before accepting, workflow may advance to next candidate
+            # If multi-period leave moved to next class, OR candidate had a conflict, send next proposal card
             new_snap = await graph.aget_state(config)
             new_state = new_snap.values
             if "human_approval" in new_snap.next or new_snap.tasks:
+                is_next_class = new_state.get("current_instance_index", 0) > 0 and new_state.get("current_candidate_index", 0) == 0
+                card_title = (
+                    "📋 *Next Class Proposal*"
+                    if is_next_class
+                    else "⚠️ *Previous Candidate Had a Conflict — Next Candidate Proposed*"
+                )
                 card = _build_approval_card(
                     new_state,
                     thread_id,
-                    title="⚠️ *Previous Candidate Had a Conflict — Next Candidate Proposed*",
+                    title=card_title,
                 )
                 if card:
                     card_text, reply_markup = card

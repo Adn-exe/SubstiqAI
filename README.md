@@ -18,26 +18,49 @@
 
 ## Overview
 
-Academic institutions typically manage timetables in static spreadsheets, leaving faculty to track classes manually and coordinators to arrange substitutes through ad-hoc phone calls. **SubstiqAI** turns a static Excel timetable into an active coordination workflow:
+Academic institutions typically manage timetables in static spreadsheets, leaving faculty to track classes manually and coordinators to arrange substitutes through ad-hoc phone calls. **SubstiqAI** turns a multi-semester department Excel timetable into a live coordination workflow:
 
-1. **Automated Period Reminders**: Every teacher receives a Telegram notification 5 minutes before each scheduled period, automatically routing to the covering substitute when a substitution is active.
-2. **Agentic Substitute Coordination**: Teachers request coverage in plain English on Telegram (e.g., *"I'm unwell tomorrow, can someone cover my period 2 class?"*). A **LangGraph** workflow parses the request, checks real-time schedule availability, ranks eligible faculty by fairness, drafts a request message, and **pauses for explicit human approval** before contacting any candidate.
+1. **Automated Period Reminders & Snooze**: Teachers receive a Telegram reminder 5 minutes before each scheduled period (automatically routed to the covering substitute when a substitution is active) with a **Yes, I'm on it** confirmation button and a 10-minute snooze follow-up if unacknowledged.
+2. **Agentic Substitute Coordination**: Teachers request coverage in plain English on Telegram (e.g., *"I have fever today third period"* or *"I'm on leave tomorrow"*). A **LangGraph** workflow parses the request, checks cross-semester availability, ranks eligible faculty by fairness, drafts a request message, lets the requester **Approve**, **Edit Message**, **Pick Another**, or **Cancel**, and waits for the candidate to **Accept** or **Decline**.
 
 ### Core Design Principle
-> **Minimal, Isolated AI with Deterministic Safety**: The LLM is used strictly for natural language intent extraction (`parse_intent`) and message drafting (`draft_message`). All schedule conflict checks, fairness scoring, and database writes are 100% deterministic Python/SQLite code.
+> **Minimal, Isolated AI with Deterministic Safety**: The LLM is used strictly for natural-language intent extraction (`parse_intent`) and message drafting (`draft_message`) with untrusted fields isolated in `<request_data>` tags. All schedule conflict checks, fairness scoring, authorization checks, and database writes are 100% deterministic Python/SQLite code.
 
 ---
 
 ## Key Features
 
-- **Excel Timetable Importer**: Validates `Teachers` and `Timetable` sheets with row-level error reporting and atomic all-or-nothing rollback. Re-uploading updates the master schedule while preserving Telegram registrations and substitution history.
-- **Deep-Link Teacher Registration**: Generates unique `https://t.me/<bot>?start=<code>` onboarding links for each faculty member.
-- **Idempotent Period Reminders**: APScheduler runs every 60 seconds in the configured timezone (`Asia/Kolkata`), guaranteeing exactly-once delivery via `reminder_log` and supporting `FAKE_NOW` clock simulation for testing and demos.
-- **Human-in-the-Loop (HITL) LangGraph Workflow**: Uses `AsyncSqliteSaver` checkpointing (`checkpoints.db`) and dual `interrupt()` gates (requester approval + candidate accept/decline) that survive process restarts.
-- **Fairness-Aware Ranking**: Deterministic scoring rewards subject/department match while penalizing recent 30-day and same-day substitution load:
-  $$\text{Score} = +3\,(\text{Subject Match}) + 1\,(\text{Same Dept}) - 1\,(\text{30-Day Substitutions}) - 2\,(\text{Covering Today})$$
-- **Resilient Offline Fallback**: Automatically falls back to a deterministic rule-based parser on Gemini API rate limits or missing API keys (`100%` date/period accuracy, `93.8%` exact match on 32 benchmark cases).
-- **Admin Dashboard**: Server-rendered FastAPI + Jinja2 + HTMX interface (`/upload`, `/teachers`, `/today`, `/substitutions`, `/fairness`) with zero frontend build step.
+### Website & Admin Dashboard (`/`)
+- **Today's Schedule (`/today`)**: Live view of all scheduled classes for the current day with class/semester filter pills (`All`, `AIML-III`, `AIML-V`, `AIML-VII`), showing assigned vs. effective covering teacher and `Substituted` / `Locked` status.
+- **Faculty Directory & Onboarding (`/teachers`)**: Lists all faculty, department/subjects, Telegram connection status (`Connected` / `Pending`), one-click copyable registration links (`https://t.me/<bot>?start=<code>`), and a coordinator **Reset** action to disconnect an old Telegram account and rotate the registration code.
+- **Timetable & Faculty Manager (`/manage`)**: Filterable by class and day (`Mon`–`Sat`) with modals to **Add Faculty**, **Add Slot**, **Edit Slot**, or **Delete Slot**, plus **Export Excel** (`/export-excel`). Every edit updates `app.db` and syncs directly back to the styled `seed/official_timetable.xlsx` workbook.
+- **Substitutions Log (`/substitutions`)**: Real-time audit table of all substitution requests (`Accepted`, `Awaiting Candidate`, `Declined`, `Cancelled`).
+- **Fairness & Metrics (`/fairness`)**: Displays total substitutions filled, average turnaround time, approval rate, and 30-day load distribution per faculty member.
+- **Excel Timetable Uploader (`/upload`)**: Validates uploaded `.xlsx` workbooks (`Teachers` and `Timetable` sheets) with 5 MB size cap, `PK\x03\x04` signature check, formula-injection protection, atomic rollback, and history-preserving slot upserts. Downloadable template at `/sample-template`.
+- **Self-Service Telegram Recovery (`/telegram-recovery`)**: Allows a teacher to disconnect an old Telegram account and generate a fresh registration link using their faculty code and `/recovery` password.
+- **Gated Prototype Demo Console (`/demo`)**: Enabled only when `DEMO_MODE=true` (returns `404` otherwise). Allows one-click demo faculty connection, simulated teacher requests with a live **Agent Workflow Inspector**, inline draft editing, simulated approvals/accepts/declines, and manual reminder ticks.
+
+### Telegram Bot Features & Commands
+- **Slash Commands** (also registered in Telegram's `/` menu):
+  - `/start` or `/start <CODE>` — Link Telegram account (also supports pasting the full `t.me/...?start=CODE` link or 8-char code directly in chat)
+  - `/nextclass` — Current class in progress + next upcoming class with live countdown (or next working day)
+  - `/today` & `/tomorrow` — Formatted daily schedule with room numbers, subject codes, and coverage badges
+  - `/free` — Free periods for today
+  - `/mycovers` — Upcoming confirmed substitutions (covering for others / covered for you)
+  - `/mystatus` — Deduplicated status of recent substitution requests
+  - `/cancel` — Cancel active/pending substitution requests
+  - `/recovery` — Generate a one-time recovery password for `/telegram-recovery`
+  - `/help` — Show all commands and natural-language examples
+- **Context-Aware Intelligence**:
+  - Instant local fast path for greetings (`"hi"`, `"hello"`), help, status, and schedule queries.
+  - Supports word/spaced ordinals (`"third period"`, `"3 rd period"`), clock-time hints (`"1:50pm"`), and auto-resolves single-class days without unnecessary clarification.
+  - **Full-Day / Multi-Period Leave**: Phrases like `"I'm on leave tomorrow"` dispatch independent proposal cards (`Class 1 of N`, `Class 2 of N`, ...) so each period can be approved and answered concurrently.
+  - **In-Chat Proposal Editing**: Tap **✏️ Edit Message** on any proposal card to rewrite the outreach message before sending.
+  - **Non-Substitutable Guardrail**: Fixed/external sessions (`Placement Training`, `Library`, `is_substitutable=false`) are locked and cannot be reassigned.
+
+### Security & Guardrails
+- **Web Auth & CSRF**: HMAC-SHA256 signed session cookies (12h TTL), `secrets.compare_digest` password verification, per-IP login rate limiting (5 attempts/min → `429`), and signed double-submit CSRF tokens on all POST forms.
+- **Input & AI Safety**: Prompt-injection isolation (`<request_data>`), `sanitize_parsed_intent` date/period/confidence bounds, Telegram Markdown escaping with plain-text fallback, strict `chat_id` authorization on all inline callbacks (`appr:*`, `cand:*`, `rem:*`), and timeout-resilient bot startup.
 
 ---
 
@@ -45,9 +68,9 @@ Academic institutions typically manage timetables in static spreadsheets, leavin
 
 ```mermaid
 flowchart TD
-    subgraph Admin ["Admin Web UI (FastAPI + Jinja2 + HTMX)"]
-        UI["/upload · /teachers · /today · /substitutions · /fairness"]
-        Excel["Excel Validator (pandas + openpyxl)"]
+    subgraph Admin ["Admin Web UI (FastAPI + Jinja2 + Tailwind + Lucide)"]
+        UI["/today · /teachers · /manage · /substitutions · /fairness · /upload · /demo"]
+        Sync["Excel Validator & Styled Sync (pandas + openpyxl)"]
     end
 
     subgraph Runtime ["Single-Process Async Core"]
@@ -65,13 +88,13 @@ flowchart TD
         TG["python-telegram-bot v22+"]
     end
 
-    Excel -->|Atomic Import| DB
-    Sched -->|Check Upcoming Slots| Services
+    Sync <-->|Import / Live Sync| DB
+    Sched -->|Check Upcoming Slots & Snooze| Services
     Services -->|Effective Teacher Rule| DB
-    Services -->|Send Reminders| TG
-    TG -->|Plain-Text Request & Callbacks| LG
+    Services -->|Send Reminders + Ack Button| TG
+    TG -->|Requests, Edits & Callbacks| LG
     LG <-->|Pause / Resume State| CP
-    LG -->|Query / Override Schedule| Services
+    LG -->|Query / Update Schedule| Services
 ```
 
 ---
@@ -81,11 +104,11 @@ flowchart TD
 | Layer | Technology |
 | :--- | :--- |
 | **Language** | Python 3.11+ |
-| **Web & API** | FastAPI, Uvicorn, Jinja2, HTMX, Tailwind CSS (CDN) |
+| **Web & API** | FastAPI, Uvicorn, Jinja2, Tailwind CSS (CDN), Lucide Icons |
 | **Database** | SQLite with SQLAlchemy 2.x (`aiosqlite`, WAL mode) |
 | **Agent Orchestration** | LangGraph (`StateGraph`, `AsyncSqliteSaver`, `interrupt` / `Command`) |
 | **LLM** | Google Gemini (`langchain-google-genai`) with deterministic fallback |
-| **Messaging** | `python-telegram-bot` v22+ (long polling, no public webhook required) |
+| **Messaging** | `python-telegram-bot` v22+ (long polling, no webhook required) |
 | **Scheduler** | APScheduler 3.x (`AsyncIOScheduler`) |
 | **Excel Processing** | `pandas` + `openpyxl` |
 | **Testing** | `pytest`, `pytest-asyncio`, `httpx` |
@@ -126,36 +149,42 @@ Configure the variables in `.env`:
 | `GEMINI_API_KEY` | Google Gemini API key (uses fallback if blank) | `""` |
 | `GEMINI_MODEL` | Gemini model identifier | `gemini-2.5-flash` |
 | `ADMIN_PASSWORD` | Password for the admin web dashboard | `admin123` |
+| `SESSION_SECRET` | Secret key for HMAC session/CSRF signing | *(random per boot)* |
 | `DATABASE_URL` | SQLAlchemy async database URL | `sqlite+aiosqlite:///app.db` |
 | `TZ` | IANA timezone for schedules and reminders | `Asia/Kolkata` |
 | `REMINDER_LEAD_MINUTES` | Minutes before period start to send reminder | `5` |
+| `REMINDER_SNOOZE_MINUTES` | Minutes before unacknowledged reminder follow-up | `10` |
 | `CANDIDATE_TIMEOUT_MINUTES` | Minutes before unanswered request reroutes | `30` |
-| `FAKE_NOW` | Optional ISO timestamp to fast-forward clock for demos | `""` |
+| `MAX_UPLOAD_BYTES` | Max Excel upload size in bytes | `5242880` (5 MB) |
+| `DEMO_MODE` | Enables `/demo` console (defaults clock to Fri `08:50` if `FAKE_NOW` unset) | `false` |
+| `FAKE_NOW` | Optional ISO timestamp to override clock for testing/demos | `""` |
 
-### 4. Seed Sample Data
+### 4. Seed Official Timetable Data
 
 ```bash
 python seed/make_seed.py
 ```
 
-Generates `seed/sample_timetable.xlsx` (8 teachers across CSE & ECE, Mon–Fri, 6 periods/day) and prints each teacher's Telegram deep-link.
+Generates the styled 5-sheet `seed/official_timetable.xlsx` (16 faculty/coordinator entries, 126 slots across `AIML-III`, `AIML-V`, and `AIML-VII`, Mon–Sat, 7 periods/day) and prints each teacher's Telegram deep-link.
 
 ### 5. Run the Application
 
 ```bash
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+./run
 ```
+*(Or `.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload`.)*
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser and sign in with your `ADMIN_PASSWORD`.
 
 ---
 
-## Timetable Excel Format
+## Timetable Excel Format (`seed/official_timetable.xlsx`)
 
-The importer expects an `.xlsx` workbook with two sheets (a downloadable template is available at `/sample-template`):
+The official workbook uses 5 color-styled sheets (auto-filters, frozen headers, class & lock badges):
 
-- **`Teachers`**: `teacher_id`, `name`, `department`, `subjects` (semicolon-separated, e.g., `Maths;DSA;Python`)
-- **`Timetable`**: `teacher_id`, `day` (`Mon`–`Sat`), `period` (positive integer), `start_time` (`HH:MM`), `end_time` (`HH:MM`), `class_name`, `subject`
+- **`Teachers`** *(required)*: `teacher_id`, `name`, `department`, `subjects` (semicolon-separated), plus optional `role`, `max_subs_per_week`, `is_active`.
+- **`Timetable`** *(required)*: `teacher_id`, `day` (`Mon`–`Sat`), `period` (`1`–`8`), `start_time` (`HH:MM`), `end_time` (`HH:MM`), `class_name`, `subject`, plus optional `subject_code`, `room`, `slot_type`, `is_substitutable` (`true`/`false`).
+- **`Metadata`**, **`Subjects`**, **`Breaks_And_Holidays`** *(optional)*: Institutional metadata, subject catalog, and break/holiday records.
 
 ---
 
@@ -165,16 +194,16 @@ The importer expects an `.xlsx` workbook with two sheets (a downloadable templat
 Tests run against an isolated `test_app.db` database (`tests/conftest.py`):
 
 ```bash
-pytest tests/ -v
+.venv/bin/pytest -v
 ```
 
-Covers Excel validation, effective-teacher substitution overrides, reminder idempotency, candidate ranking, LangGraph interrupt/resume persistence, and web admin routes (`21` tests).
+Covers Excel validation, history-preserving re-imports, cross-semester availability, reminder lead-time/snooze/idempotency, LangGraph multi-period & edit workflows, auth/CSRF/rate-limiting, and Telegram callback authorization (**40 tests**).
 
 ### Run Intent Parser Benchmark
 Evaluate intent extraction accuracy against 32 labeled conversational test cases (`eval/parser_cases.jsonl`):
 
 ```bash
-python -m eval.run_parser_eval
+.venv/bin/python eval/run_parser_eval.py
 ```
 
 ---
@@ -183,17 +212,18 @@ python -m eval.run_parser_eval
 
 ```text
 SubstiqAi/
+├── run                      # One-command dev server launcher (./run)
 ├── app/
 │   ├── main.py              # FastAPI app & unified async lifespan (bot + scheduler)
 │   ├── config.py            # Environment settings via pydantic-settings
 │   ├── db/                  # SQLAlchemy 2.x async models & SQLite WAL session
-│   ├── services/            # Timetable import, schedule, availability, ranking, reminders
+│   ├── services/            # Importer, Excel sync, schedule, availability, ranking, reminders
 │   ├── agent/               # LangGraph state, nodes, prompts, LLM client, checkpointer
-│   ├── bot/                 # Telegram command handlers, inline callbacks, polling engine
-│   └── web/                 # FastAPI routes & Jinja2 + HTMX templates
+│   ├── bot/                 # Telegram commands, callbacks, formatting, resilient polling
+│   └── web/                 # FastAPI routes & Jinja2 + Tailwind + Lucide templates
 ├── eval/                    # Parser benchmark dataset (JSONL) & evaluation script
-├── seed/                    # Sample timetable generator & DB seeder
-├── tests/                   # Pytest unit & integration test suite
+├── seed/                    # Official 3-semester workbook (official_timetable.xlsx) & seeder
+├── tests/                   # Pytest unit, security & workflow test suite (40 tests)
 ├── docs/DECISIONS.md        # Architectural decision records
 ├── requirements.txt
 └── .env.example
@@ -203,11 +233,9 @@ SubstiqAi/
 
 ## Contributing
 
-Contributions are welcome! Please open an issue to discuss major changes before submitting a pull request:
-
-1. Fork the repository and create a feature branch (`git checkout -b feat/your-feature`).
+1. Fork or branch from `main` (`git checkout -b feat/your-feature`).
 2. Write tests alongside any new service or route changes.
-3. Ensure `pytest tests/ -v` passes before opening a PR.
+3. Ensure `.venv/bin/pytest -v` passes before opening a PR.
 
 ---
 

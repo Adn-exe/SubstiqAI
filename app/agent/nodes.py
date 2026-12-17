@@ -168,8 +168,11 @@ async def resolve_instances_node(state: SubState, config: RunnableConfig) -> Dic
                     )
             return {"status": "no_instances_found", "affected_instances": []}
 
+        matched.sort(key=lambda s: (s["period"], s["start_time"]))
         return {
             "affected_instances": matched,
+            "current_instance_index": 0,
+            "results_summary": [],
             "status": "instances_resolved",
         }
 
@@ -177,10 +180,11 @@ async def resolve_instances_node(state: SubState, config: RunnableConfig) -> Dic
 async def find_candidates_node(state: SubState, config: RunnableConfig) -> Dict[str, Any]:
     """Node 4: Identify faculty who are free, registered, and eligible."""
     affected = state["affected_instances"]
-    if not affected:
+    curr_inst_idx = state.get("current_instance_index", 0)
+    if not affected or curr_inst_idx >= len(affected):
         return {"status": "failed", "error_message": "No affected instances"}
 
-    target_inst = affected[0]  # First period to cover
+    target_inst = affected[curr_inst_idx]
     target_date = date.fromisoformat(state["parsed"]["target_date"])
 
     async with async_session() as session:
@@ -234,7 +238,8 @@ async def draft_message_node(state: SubState, config: RunnableConfig) -> Dict[st
     if curr_idx >= len(candidates):
         return {"status": "candidates_exhausted"}
 
-    target_slot = state["affected_instances"][0]
+    curr_inst_idx = state.get("current_instance_index", 0)
+    target_slot = state["affected_instances"][curr_inst_idx]
     target_date = date.fromisoformat(state["parsed"]["target_date"])
     date_str = target_date.strftime("%A, %d %B %Y")
 
@@ -263,7 +268,8 @@ async def human_approval_node(state: SubState, config: RunnableConfig) -> Dict[s
     curr_idx = state.get("current_candidate_index", 0)
     candidate = state["candidates"][curr_idx]
     alternates = [c["name"] for c in state["candidates"][curr_idx + 1 : curr_idx + 3]]
-    target_slot = state["affected_instances"][0]
+    curr_inst_idx = state.get("current_instance_index", 0)
+    target_slot = state["affected_instances"][curr_inst_idx]
     date_str = state["parsed"]["target_date"]
 
     approval_payload = {
@@ -311,7 +317,8 @@ async def notify_candidate_node(state: SubState, config: RunnableConfig) -> Dict
     """Node 7: Create substitution record, dispatch message to candidate, pause waiting for response."""
     curr_idx = state.get("current_candidate_index", 0)
     candidate = state["candidates"][curr_idx]
-    target_slot = state["affected_instances"][0]
+    curr_inst_idx = state.get("current_instance_index", 0)
+    target_slot = state["affected_instances"][curr_inst_idx]
 
     async with async_session() as session:
         # Create substitution row with 'awaiting_candidate'
@@ -355,7 +362,9 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
     sub_id = state.get("substitution_id")
     curr_idx = state.get("current_candidate_index", 0)
     candidate = state["candidates"][curr_idx]
-    target_slot = state["affected_instances"][0]
+    curr_inst_idx = state.get("current_instance_index", 0)
+    affected = state["affected_instances"]
+    target_slot = affected[curr_inst_idx]
 
     async with async_session() as session:
         sub = (await session.execute(select(Substitution).where(Substitution.id == sub_id))).scalar_one()
@@ -417,7 +426,27 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
                 f"✅ *Cover Confirmed!*\n\nYou are confirmed to cover *{target_slot['class_name']} {target_slot['subject']}* for *{state['requester_name']}*. You will receive a reminder 5 minutes before class.",
             )
 
-            return {"status": "completed"}
+            summary = list(state.get("results_summary", []))
+            summary.append({
+                "period": target_slot["period"],
+                "class_name": target_slot["class_name"],
+                "substitute_name": candidate["name"],
+                "status": "accepted",
+            })
+
+            if curr_inst_idx + 1 < len(affected):
+                return {
+                    "current_instance_index": curr_inst_idx + 1,
+                    "current_candidate_index": 0,
+                    "candidates": [],
+                    "draft_message": "",
+                    "substitution_id": None,
+                    "candidate_response": None,
+                    "results_summary": summary,
+                    "status": "next_instance",
+                }
+
+            return {"results_summary": summary, "status": "completed"}
         else:
             # Candidate declined or timed out
             sub.status = "declined"
@@ -434,7 +463,9 @@ async def finalize_node(state: SubState, config: RunnableConfig) -> Dict[str, An
 async def escalate_node(state: SubState, config: RunnableConfig) -> Dict[str, Any]:
     """Node 9: Alert requester and admin when all candidates decline or none are found."""
     chat_id = await current_chat_id(state["requester_id"])
-    target_slot = state["affected_instances"][0] if state.get("affected_instances") else {}
+    curr_inst_idx = state.get("current_instance_index", 0)
+    affected = state.get("affected_instances", [])
+    target_slot = affected[curr_inst_idx] if curr_inst_idx < len(affected) else {}
     target_date = (state.get("parsed") or {}).get("target_date", "")
     period_str = f"Period {target_slot.get('period')}" if target_slot.get("period") else "this slot"
     class_str = f" ({target_slot.get('class_name')} • {target_slot.get('subject')})" if target_slot.get("class_name") else ""
@@ -449,4 +480,26 @@ async def escalate_node(state: SubState, config: RunnableConfig) -> Dict[str, An
             f"• *Status:* All eligible registered faculty are either scheduled to teach or declined.\n\n"
             f"Please coordinate directly with your department coordinator, or type /today to review your schedule.",
         )
-    return {"status": "escalated"}
+
+    summary = list(state.get("results_summary", []))
+    if target_slot:
+        summary.append({
+            "period": target_slot.get("period"),
+            "class_name": target_slot.get("class_name"),
+            "substitute_name": None,
+            "status": "escalated",
+        })
+
+    if curr_inst_idx + 1 < len(affected):
+        return {
+            "current_instance_index": curr_inst_idx + 1,
+            "current_candidate_index": 0,
+            "candidates": [],
+            "draft_message": "",
+            "substitution_id": None,
+            "candidate_response": None,
+            "results_summary": summary,
+            "status": "next_instance",
+        }
+
+    return {"results_summary": summary, "status": "escalated"}

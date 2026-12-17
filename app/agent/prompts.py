@@ -17,7 +17,11 @@ class ParsedIntent(BaseModel):
     )
     periods: List[int] = Field(
         default_factory=list,
-        description="List of integer period numbers requested (e.g. [1], [2, 3]). Empty if unmentioned.",
+        description="List of integer period numbers requested (e.g. [1], [2, 3]). Empty if unmentioned or full-day leave.",
+    )
+    is_full_day: bool = Field(
+        default=False,
+        description="True if the teacher explicitly asks for full-day / all-day leave or says they are absent/not coming the whole day.",
     )
     start_time_hint: Optional[str] = Field(
         None,
@@ -57,8 +61,9 @@ Instructions:
    - `substitution_request`: requesting leave, absence, or class coverage/substitution.
 2. For `substitution_request`:
    - Resolve relative dates like 'today', 'tomorrow', 'day after tomorrow', 'this Friday', 'next Monday' to an exact YYYY-MM-DD string.
-   - Extract period numbers (e.g. 'period 1', '1st period', 'p2', 'period 2 and 3') or time strings (e.g. '10am', '14:00').
-   - If period is omitted (e.g. "I'm sick tomorrow"), set periods to [] and needs_clarification=True with question "Which period(s) would you like covered tomorrow?".
+   - Extract period numbers (e.g. 'period 1', '1st period', 'p2', 'period 2 and 3', 'period 1 to 3') or time strings (e.g. '10am', '14:00').
+   - If the teacher clearly states they are on leave / absent / not coming for the whole day (e.g. "I'm on leave tomorrow", "full day leave Friday", "absent today"), set `is_full_day=True`, `periods=[]`, and `needs_clarification=False`.
+   - If period is omitted and it's NOT clearly a full-day leave (e.g. "I'm sick tomorrow"), set periods to [] and needs_clarification=True with question "Which period(s) would you like covered tomorrow?".
    - If date is omitted or ambiguous, set needs_clarification=True.
    - Extract the reason concisely (e.g. "sick", "dentist appointment", "conference").
 3. Always return structured JSON adhering to the ParsedIntent schema.

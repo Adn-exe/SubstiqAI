@@ -91,6 +91,7 @@ def sanitize_parsed_intent(parsed: ParsedIntent, current_date: date) -> ParsedIn
             reply_message=_clean_inline_text(parsed.reply_message, 400) if parsed.reply_message else None,
             target_date=target_date_str,
             periods=valid_periods,
+            is_full_day=False,
             start_time_hint=None,
             reason=reason,
             confidence=confidence,
@@ -98,11 +99,13 @@ def sanitize_parsed_intent(parsed: ParsedIntent, current_date: date) -> ParsedIn
             clarification_question=None,
         )
 
+    is_full_day = bool(getattr(parsed, "is_full_day", False)) and not valid_periods
+
     if not target_date_str and not needs_clarification:
         needs_clarification = True
         clarification_q = clarification_q or "Could you please specify which date or day you need substitution for?"
 
-    if target_date_str and not valid_periods and not parsed.start_time_hint and not needs_clarification:
+    if target_date_str and not valid_periods and not parsed.start_time_hint and not is_full_day and not needs_clarification:
         needs_clarification = True
         clarification_q = clarification_q or f"Which period(s) would you like covered on {target_date_str}?"
 
@@ -111,6 +114,7 @@ def sanitize_parsed_intent(parsed: ParsedIntent, current_date: date) -> ParsedIn
         reply_message=None,
         target_date=target_date_str,
         periods=valid_periods,
+        is_full_day=is_full_day,
         start_time_hint=_clean_inline_text(parsed.start_time_hint, 32) if parsed.start_time_hint else None,
         reason=reason,
         confidence=confidence,
@@ -253,19 +257,26 @@ def deterministic_intent_fallback(raw_text: str, current_dt: date) -> ParsedInte
             needs_clarification=False,
         )
 
+    # Check for explicit full-day leave phrases when no specific periods were mentioned
+    is_full_day = False
+    if not periods and not time_hint:
+        if re.search(r"\b(full\s*day|all\s*day|whole\s*day|entire\s*day|on\s+leave|taking\s+leave|not\s+coming|won'?t\s+be\s+coming|all\s+(?:my\s+)?classes)\b", text):
+            is_full_day = True
+
     needs_clarification = False
     clarification_question = None
 
     if not target_date:
         needs_clarification = True
         clarification_question = "Could you please specify which date or day you need substitution for (e.g., today, tomorrow, Friday)?"
-    elif not periods and not time_hint:
+    elif not periods and not time_hint and not is_full_day:
         needs_clarification = True
         clarification_question = f"Which period(s) would you like covered on {target_date.strftime('%A, %d %b')}?"
 
     return ParsedIntent(
         target_date=target_date.isoformat() if target_date else None,
         periods=periods,
+        is_full_day=is_full_day,
         start_time_hint=time_hint,
         reason=reason,
         confidence=0.85 if not needs_clarification else 0.5,

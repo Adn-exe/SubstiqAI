@@ -72,20 +72,6 @@ async def start_bot_background() -> None:
 
     logger.info("Initializing and starting Telegram bot in polling mode...")
     try:
-<<<<<<< Updated upstream
-        await bot_app.bot.set_my_commands([
-            BotCommand("nextclass", "Your next upcoming class & countdown"),
-            BotCommand("today", "Today's full timetable"),
-            BotCommand("tomorrow", "Tomorrow's full timetable"),
-            BotCommand("free", "Your free periods today"),
-            BotCommand("mycovers", "Upcoming confirmed substitutions"),
-            BotCommand("mystatus", "Recent request statuses"),
-            BotCommand("cancel", "Cancel an active request"),
-            BotCommand("recovery", "Get a password to change Telegram accounts"),
-            BotCommand("help", "Show all commands & examples"),
-            BotCommand("start", "Connect or view quick commands"),
-        ])
-=======
         await bot_app.initialize()
         set_bot_instance(bot_app.bot)
         try:
@@ -97,6 +83,7 @@ async def start_bot_background() -> None:
                 BotCommand("mycovers", "Upcoming confirmed substitutions"),
                 BotCommand("mystatus", "Recent request statuses"),
                 BotCommand("cancel", "Cancel an active request"),
+                BotCommand("recovery", "Get a password to change Telegram accounts"),
                 BotCommand("help", "Show all commands & examples"),
                 BotCommand("start", "Connect or view quick commands"),
             ])
@@ -105,7 +92,6 @@ async def start_bot_background() -> None:
         await bot_app.start()
         await bot_app.updater.start_polling(drop_pending_updates=False)
         logger.info("Telegram bot polling started successfully.")
->>>>>>> Stashed changes
     except Exception as e:
         logger.error(f"Telegram bot startup failed ({e}). Continuing in web/demo mode without live polling.")
         bot_app = None

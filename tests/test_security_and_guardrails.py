@@ -188,8 +188,8 @@ async def test_nextclass_free_and_mycovers_helpers():
         t05 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T05"))).scalar_one()
         t01 = (await session.execute(select(Teacher).where(Teacher.teacher_code == "T01"))).scalar_one()
 
-        # Monday 2026-12-21 at 08:30 -> T05 (Mr. Ede Naveen) has Period 1 at 09:00
-        now_mon = datetime(2026, 12, 21, 8, 30, tzinfo=settings.timezone)
+        # Monday 2027-01-18 at 08:30 -> T05 (Mr. Ede Naveen) has Period 1 at 09:00
+        now_mon = datetime(2027, 1, 18, 8, 30, tzinfo=settings.timezone)
         nxt = await get_next_class_for_teacher(session, t05.id, now_mon)
         assert nxt["is_today"] is True
         assert nxt["next_class"]["period"] == 1
@@ -434,6 +434,72 @@ async def test_manage_validation_and_start_time_hint():
         )
         assert r.status_code == 303
         assert "formula" in r.headers["location"]
+
+
+@pytest.mark.asyncio
+async def test_full_day_and_multi_period_leave_workflow():
+    import uuid
+    from langgraph.types import Command
+    from app.agent.graph import get_graph, shutdown_graph
+
+    today = date(2027, 1, 24)  # Sunday -> tomorrow is Monday 2027-01-25
+    full_day = deterministic_intent_fallback("I am on leave tomorrow", today)
+    assert full_day.intent_type == "substitution_request"
+    assert full_day.is_full_day is True
+    assert full_day.periods == []
+    assert full_day.needs_clarification is False
+
+    await shutdown_graph()
+    sample_bytes = generate_sample_workbook()
+    async with async_session() as session:
+        await import_timetable_excel(session, sample_bytes)
+        teachers = (await session.execute(select(Teacher))).scalars().all()
+        for idx, t in enumerate(teachers, start=1):
+            t.telegram_chat_id = -(9500 + idx)
+        await session.commit()
+        t01 = next(t for t in teachers if t.teacher_code == "T01")  # Mon: P1 (AIML-VII) + P5 (AIML-V)
+
+    orig_fake = settings.FAKE_NOW
+    settings.FAKE_NOW = "2027-01-24 10:00:00"
+    try:
+        thread_id = str(uuid.uuid4())
+        config = {"configurable": {"thread_id": thread_id}}
+        graph = await get_graph()
+        await graph.ainvoke(
+            {
+                "requester_id": t01.id,
+                "requester_name": t01.name,
+                "requester_chat_id": t01.telegram_chat_id,
+                "raw_message": "I am on leave tomorrow",
+                "current_candidate_index": 0,
+                "status": "started",
+            },
+            config=config,
+        )
+
+        snap1 = await graph.aget_state(config)
+        assert len(snap1.values["affected_instances"]) == 2
+        assert [s["period"] for s in snap1.values["affected_instances"]] == [1, 5]
+        assert snap1.values["current_instance_index"] == 0
+
+        # Slot 1 (Period 1): approve & accept -> advances automatically to Slot 2 (Period 5)
+        await graph.ainvoke(Command(resume={"action": "approve"}), config=config)
+        await graph.ainvoke(Command(resume={"decision": "accept"}), config=config)
+
+        snap2 = await graph.aget_state(config)
+        assert snap2.values["current_instance_index"] == 1
+        assert "human_approval" in snap2.next
+
+        # Slot 2 (Period 5): approve & accept -> workflow completes with 2 results
+        await graph.ainvoke(Command(resume={"action": "approve"}), config=config)
+        await graph.ainvoke(Command(resume={"decision": "accept"}), config=config)
+
+        snap3 = await graph.aget_state(config)
+        assert snap3.values["status"] == "completed"
+        assert len(snap3.values["results_summary"]) == 2
+    finally:
+        settings.FAKE_NOW = orig_fake
+        await shutdown_graph()
 
 
 @pytest.mark.asyncio

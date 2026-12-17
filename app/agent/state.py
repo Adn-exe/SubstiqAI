@@ -20,6 +20,8 @@ class SubState(TypedDict, total=False):
     # }
 
     affected_instances: List[Dict[str, Any]]
+    current_instance_index: int
+    results_summary: List[Dict[str, Any]]
     # [
     #   {
     #     "instance_id": 10,
